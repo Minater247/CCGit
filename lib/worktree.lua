@@ -1,44 +1,13 @@
 local FS = loadModule("lib.fs")
+local Ignore = loadModule("lib.ignore")
 local Objects = loadModule("lib.objects")
-local Pattern = loadModule("lib.pattern")
 local Progress = loadModule("lib.progress")
 local Util = loadModule("lib.util")
 
 local Worktree = {}
 
-local function read_pattern_lines(path)
-    local rows = {}
-    if not FS.exists(path) then
-        return rows
-    end
-    for _, line in ipairs(Util.split_lines(FS.read_file(path))) do
-        local trimmed = line:gsub("[ \t]+$", "")
-        if trimmed ~= "" and not trimmed:match("^#") then
-            rows[#rows + 1] = trimmed
-        end
-    end
-    return rows
-end
-
 function Worktree.ignore_match(repo, git_dir, path)
-    local rows = read_pattern_lines(FS.path_join(repo, ".gitignore"))
-    if git_dir then
-        for _, row in ipairs(read_pattern_lines(FS.path_join(git_dir, "info", "exclude"))) do
-            rows[#rows + 1] = row
-        end
-    end
-    local ignored = false
-    for _, pattern in ipairs(rows) do
-        local patt = pattern
-        local negated = patt:sub(1, 1) == "!"
-        if negated then
-            patt = patt:sub(2)
-        end
-        if Pattern.matches_path(patt, path) then
-            ignored = not negated
-        end
-    end
-    return ignored
+    return Ignore.ignored(repo, git_dir, path)
 end
 
 local function is_ignored(repo, git_dir, path, tracked)
@@ -53,6 +22,15 @@ local function has_tracked_under(index, rel)
         end
     end
     return false
+end
+
+local function remove_missing_under(repo, index, rel)
+    local prefix = (rel == "" or rel == ".") and "" or (rel .. "/")
+    for path in pairs(index or {}) do
+        if (prefix == "" or path:sub(1, #prefix) == prefix) and not FS.exists(FS.path_join(repo, path)) then
+            index[path] = nil
+        end
+    end
 end
 
 function Worktree.list_files(root, prefix, out, progress, opts)
@@ -84,6 +62,7 @@ function Worktree.add_path(repo, git_dir, index, rel, progress)
         for _, p in ipairs(files) do
             Worktree.add_path(repo, git_dir, index, p, progress)
         end
+        remove_missing_under(repo, index, "")
         return
     end
     local full = FS.path_join(repo, rel)
@@ -95,6 +74,7 @@ function Worktree.add_path(repo, git_dir, index, rel, progress)
         for _, name in ipairs(FS.list(full)) do
             Worktree.add_path(repo, git_dir, index, rel .. "/" .. name, progress)
         end
+        remove_missing_under(repo, index, rel)
         return
     end
     if not FS.exists(full) then

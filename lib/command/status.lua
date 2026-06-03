@@ -19,7 +19,7 @@ local function parse_status_args(args)
     local opts = {
         short = parsed.flags.s or parsed.flags.short or false,
         porcelain = parsed.flags.porcelain or parsed.options.porcelain ~= nil or false,
-        untracked = "all",
+        untracked = "normal",
     }
     if opts.porcelain then
         opts.short = true
@@ -47,6 +47,38 @@ local function sorted_keys(map)
     local out = {}
     for path in pairs(map) do
         out[#out + 1] = path
+    end
+    table.sort(out)
+    return out
+end
+
+local function tracked_under(index, rel)
+    local prefix = rel == "" and "" or (rel .. "/")
+    for path in pairs(index or {}) do
+        if path == rel or path:sub(1, #prefix) == prefix then
+            return true
+        end
+    end
+    return false
+end
+
+local function normal_untracked(paths, index, head_index)
+    local out = {}
+    local seen = {}
+    for _, path in ipairs(paths) do
+        local collapsed = path
+        local current = ""
+        for part in path:gmatch("[^/]+") do
+            current = current == "" and part or (current .. "/" .. part)
+            if current ~= path and not tracked_under(index, current) and not tracked_under(head_index, current) then
+                collapsed = current .. "/"
+                break
+            end
+        end
+        if not seen[collapsed] then
+            out[#out + 1] = collapsed
+            seen[collapsed] = true
+        end
     end
     table.sort(out)
     return out
@@ -94,6 +126,8 @@ function Status.run(cwd, args)
 
     if opts.untracked == "no" then
         untracked = {}
+    elseif opts.untracked == "normal" then
+        untracked = normal_untracked(untracked, index, head_index)
     end
 
     if opts.short then

@@ -38,20 +38,87 @@ function Config.read_global()
     return Config.read_path(Config.global_path())
 end
 
-function Config.parse_entries(text)
+local function parse_header(header)
+    local name, subsection = header:match('^(%S+)%s+"([^"]+)"$')
+    return name and (name .. "." .. subsection) or header
+end
+
+function Config.parse_entries(text, source, scope)
     local entries = {}
     local section
     for _, line in ipairs(Util.split_lines(text or "")) do
         local header = line:match("^%[([^%]]+)%]")
         if header then
-            local name, subsection = header:match('^(%S+)%s+"([^"]+)"$')
-            section = name and (name .. "." .. subsection) or header
+            section = parse_header(header)
         else
             local key, value = line:match("^%s*([^=]+)%s=%s(.+)$")
             if section and key then
                 key = key:gsub("%s+$", "")
-                entries[#entries + 1] = { key = section .. "." .. key, value = value }
+                entries[#entries + 1] = {
+                    key = section .. "." .. key,
+                    section = section,
+                    leaf = key,
+                    value = value,
+                    source = source,
+                    scope = scope,
+                }
             end
+        end
+    end
+    return entries
+end
+
+local function path_dir(path)
+    return (path:gsub("/+$", ""):match("^(.*)/[^/]+$")) or "."
+end
+
+local function config_path(path, base_dir)
+    path = tostring(path or "")
+    if path:sub(1, 1) == "/" then
+        return path
+    end
+    if path:sub(1, 2) == "~/" then
+        return shell.resolve("/") .. path:sub(2)
+    end
+    return FS.path_join(base_dir or ".", path)
+end
+
+function Config.read_entries_path(path, scope, includes, seen)
+    seen = seen or {}
+    if seen[path] then
+        return {}
+    end
+    seen[path] = true
+    local entries = {}
+    for _, entry in ipairs(Config.parse_entries(Config.read_path(path), path, scope)) do
+        if includes and entry.key == "include.path" then
+            local include_path = config_path(entry.value, path_dir(path))
+            for _, included in ipairs(Config.read_entries_path(include_path, scope, true, seen)) do
+                entries[#entries + 1] = included
+            end
+        else
+            entries[#entries + 1] = entry
+        end
+    end
+    return entries
+end
+
+function Config.entries(git_dir, opts)
+    opts = opts or {}
+    local entries = {}
+    local function append(path, scope)
+        for _, entry in ipairs(Config.read_entries_path(path, scope, opts.includes ~= false)) do
+            entries[#entries + 1] = entry
+        end
+    end
+    if opts.file then
+        append(opts.file, "command")
+    else
+        if opts.scope == "global" or not opts.scope then
+            append(Config.global_path(), "global")
+        end
+        if git_dir and (opts.scope == "local" or not opts.scope) then
+            append(Config.local_path(git_dir), "local")
         end
     end
     return entries
@@ -68,59 +135,133 @@ function Config.get_from_text(text, key)
 end
 
 function Config.get(git_dir, key)
-    if git_dir then
-        local local_value = Config.get_from_text(Config.read(git_dir), key)
-        if local_value ~= nil then
-            return local_value
+    local value
+    for _, entry in ipairs(Config.entries(git_dir)) do
+        if entry.key == key then
+            value = entry.value
         end
     end
-    return Config.get_from_text(Config.read_global(), key)
+    return value
 end
 
-function Config.set_path(path, key, value)
+local function section_header(section)
+    local section_name, subsection = section:match("^(%w+)%.(.+)$")
+    return subsection and ('[' .. section_name .. ' "' .. subsection .. '"]') or ("[" .. section .. "]")
+end
+
+local function value_matches(value, pattern, fixed)
+    if pattern == nil then
+        return true
+    end
+    if fixed then
+        return value == pattern
+    end
+    if pattern:match("^[+*?]") then
+        error("error: invalid pattern: " .. pattern, 0)
+    end
+    return value:match(pattern) ~= nil
+end
+
+local function write_entries(path, entries)
+    local grouped = {}
+    local order = {}
+    for _, entry in ipairs(entries) do
+        if not grouped[entry.section] then
+            grouped[entry.section] = {}
+            order[#order + 1] = entry.section
+        end
+        grouped[entry.section][#grouped[entry.section] + 1] = entry
+    end
+    local out = {}
+    for _, section in ipairs(order) do
+        if #out > 0 then
+            out[#out + 1] = ""
+        end
+        out[#out + 1] = section_header(section)
+        for _, entry in ipairs(grouped[section]) do
+            out[#out + 1] = "\t" .. entry.leaf .. " = " .. entry.value
+        end
+    end
+    FS.write_file(path, (#out > 0 and table.concat(out, "\n") .. "\n" or ""))
+end
+
+function Config.set_path(path, key, value, opts)
+    opts = opts or {}
     local section, leaf = key:match("^(.*)%.([^.]+)$")
     if not section or not leaf then
         error("key does not contain a section: " .. tostring(key))
     end
-    local section_name, subsection = section:match("^(%w+)%.(.+)$")
-    local header = subsection and ('[' .. section_name .. ' "' .. subsection .. '"]') or ("[" .. section .. "]")
-    local lines = Util.split_lines(Config.read_path(path))
-    local out = {}
-    local current
-    local in_target = false
-    local saw_section = false
+    local entries = Config.parse_entries(Config.read_path(path))
+    if opts.append then
+        entries[#entries + 1] = { key = key, section = section, leaf = leaf, value = value }
+        write_entries(path, entries)
+        return
+    end
     local replaced = false
-    for _, line in ipairs(lines) do
-        local line_header = line:match("^%[([^%]]+)%]")
-        if line_header then
-            if in_target and not replaced then
-                out[#out + 1] = "\t" .. leaf .. " = " .. value
-                replaced = true
-            end
-            local name, line_subsection = line_header:match('^(%S+)%s+"([^"]+)"$')
-            current = name and (name .. "." .. line_subsection) or line_header
-            in_target = current == section
-            saw_section = saw_section or in_target
-        end
-        if in_target and line:match("^%s*" .. leaf:gsub("(%W)", "%%%1") .. "%s=") then
-            out[#out + 1] = "\t" .. leaf .. " = " .. value
+    local out = {}
+    for _, entry in ipairs(entries) do
+        if entry.key == key and (opts.all or not replaced) and value_matches(entry.value, opts.value_pattern, opts.fixed_value) then
+            out[#out + 1] = { key = key, section = section, leaf = leaf, value = value }
             replaced = true
         else
-            out[#out + 1] = line
+            out[#out + 1] = entry
         end
     end
-    if in_target and not replaced then
-        out[#out + 1] = "\t" .. leaf .. " = " .. value
-        replaced = true
+    if not replaced then
+        out[#out + 1] = { key = key, section = section, leaf = leaf, value = value }
     end
-    if not saw_section then
-        if #out > 0 and out[#out] ~= "" then
-            out[#out + 1] = ""
+    write_entries(path, out)
+end
+
+function Config.unset_path(path, key, opts)
+    opts = opts or {}
+    local entries = Config.parse_entries(Config.read_path(path))
+    local out = {}
+    local removed = 0
+    for _, entry in ipairs(entries) do
+        if entry.key == key and (opts.all or removed == 0) and value_matches(entry.value, opts.value_pattern, opts.fixed_value) then
+            removed = removed + 1
+        else
+            out[#out + 1] = entry
         end
-        out[#out + 1] = header
-        out[#out + 1] = "\t" .. leaf .. " = " .. value
     end
-    FS.write_file(path, table.concat(out, "\n") .. "\n")
+    if removed == 0 then
+        error("fatal: no such section or key: " .. key, 0)
+    end
+    write_entries(path, out)
+end
+
+function Config.rename_section_path(path, old_name, new_name)
+    local entries = Config.parse_entries(Config.read_path(path))
+    local changed = false
+    for _, entry in ipairs(entries) do
+        if entry.section == old_name then
+            entry.section = new_name
+            entry.key = new_name .. "." .. entry.leaf
+            changed = true
+        end
+    end
+    if not changed then
+        error("fatal: no such section: " .. old_name, 0)
+    end
+    write_entries(path, entries)
+end
+
+function Config.remove_section_path(path, name)
+    local entries = Config.parse_entries(Config.read_path(path))
+    local out = {}
+    local removed = false
+    for _, entry in ipairs(entries) do
+        if entry.section == name then
+            removed = true
+        else
+            out[#out + 1] = entry
+        end
+    end
+    if not removed then
+        error("fatal: no such section: " .. name, 0)
+    end
+    write_entries(path, out)
 end
 
 function Config.identity(git_dir)
