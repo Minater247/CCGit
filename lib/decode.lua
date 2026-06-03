@@ -1,0 +1,381 @@
+local Util = loadModule("lib.util")
+local Zlib = loadModule("lib.zlib")
+local Sha1 = loadModule("lib.sha1")
+local Progress = loadModule("lib.progress")
+
+local bit = Util.bit
+local band, lshift, rshift = bit.band, bit.lshift, bit.rshift
+
+local Decode = {}
+
+local function object_oid(kind, content)
+    return Sha1.hex(kind .. " " .. tostring(#content) .. "\0" .. content)
+end
+
+local type_names = {
+    [1] = "commit",
+    [2] = "tree",
+    [3] = "blob",
+    [4] = "tag",
+}
+
+local function read_be32(data, pos)
+    return lshift(Util.byte(data, pos), 24) + lshift(Util.byte(data, pos + 1), 16) + lshift(Util.byte(data, pos + 2), 8) + Util.byte(data, pos + 3)
+end
+
+local function read_varint(buf, p)
+    local n, shift = 0, 0
+    while true do
+        local b = Util.byte(buf, p)
+        p = p + 1
+        n = n + lshift(band(b, 0x7f), shift)
+        if band(b, 0x80) == 0 then
+            return n, p
+        end
+        shift = shift + 7
+    end
+end
+
+local function apply_delta(base, delta, progress)
+    local _, p = read_varint(delta, 1)
+    local target_size
+    target_size, p = read_varint(delta, p)
+    local out = {}
+    local out_len = 0
+    while p <= #delta do
+        local cmd = Util.byte(delta, p)
+        p = p + 1
+        if band(cmd, 0x80) ~= 0 then
+            local cp_off, cp_size = 0, 0
+            if band(cmd, 0x01) ~= 0 then cp_off = cp_off + Util.byte(delta, p); p = p + 1 end
+            if band(cmd, 0x02) ~= 0 then cp_off = cp_off + lshift(Util.byte(delta, p), 8); p = p + 1 end
+            if band(cmd, 0x04) ~= 0 then cp_off = cp_off + lshift(Util.byte(delta, p), 16); p = p + 1 end
+            if band(cmd, 0x08) ~= 0 then cp_off = cp_off + lshift(Util.byte(delta, p), 24); p = p + 1 end
+            if band(cmd, 0x10) ~= 0 then cp_size = cp_size + Util.byte(delta, p); p = p + 1 end
+            if band(cmd, 0x20) ~= 0 then cp_size = cp_size + lshift(Util.byte(delta, p), 8); p = p + 1 end
+            if band(cmd, 0x40) ~= 0 then cp_size = cp_size + lshift(Util.byte(delta, p), 16); p = p + 1 end
+            if cp_size == 0 then cp_size = 0x10000 end
+            out[#out + 1] = base:sub(cp_off + 1, cp_off + cp_size)
+            out_len = out_len + cp_size
+        elseif cmd ~= 0 then
+            out[#out + 1] = delta:sub(p, p + cmd - 1)
+            out_len = out_len + cmd
+            p = p + cmd
+        else
+            error("invalid zero delta opcode")
+        end
+        Progress.maybe(progress or Decode)
+    end
+    local result = table.concat(out)
+    if out_len ~= target_size then
+        error("delta target size mismatch")
+    end
+    return result
+end
+
+function Decode.parse_pack(data, progress)
+    if data:sub(1, 4) ~= "PACK" then
+        error("upload-pack response did not contain a PACK")
+    end
+    local version = read_be32(data, 5)
+    if version ~= 2 and version ~= 3 then
+        error("unsupported pack version " .. tostring(version))
+    end
+    local count = read_be32(data, 9)
+    local pos = 13
+    local entries = {}
+    local by_offset = {}
+    local by_oid = {}
+    local delta_total = 0
+    local pack_bytes_read = 12
+
+    for i = 1, count do
+        local offset = pos
+        local c = Util.byte(data, pos)
+        pos = pos + 1
+        local obj_type = band(rshift(c, 4), 7)
+        local size = band(c, 15)
+        local shift = 4
+        while band(c, 0x80) ~= 0 do
+            c = Util.byte(data, pos)
+            pos = pos + 1
+            size = size + lshift(band(c, 0x7f), shift)
+            shift = shift + 7
+        end
+
+        local base_offset
+        local base_oid
+        if obj_type == 6 then
+            delta_total = delta_total + 1
+            local b = Util.byte(data, pos)
+            pos = pos + 1
+            base_offset = band(b, 0x7f)
+            while band(b, 0x80) ~= 0 do
+                b = Util.byte(data, pos)
+                pos = pos + 1
+                base_offset = lshift(base_offset + 1, 7) + band(b, 0x7f)
+            end
+            base_offset = offset - base_offset
+        elseif obj_type == 7 then
+            delta_total = delta_total + 1
+            base_oid = Util.bin_to_hex(data:sub(pos, pos + 19))
+            pos = pos + 20
+        end
+
+        local content, consumed = Zlib.inflate(data, pos)
+        pos = pos + consumed
+        pack_bytes_read = pos - 1
+        local entry = {
+            offset = offset,
+            pack_type = obj_type,
+            size = size,
+            content = content,
+            base_offset = base_offset,
+            base_oid = base_oid,
+        }
+        entries[#entries + 1] = entry
+        by_offset[offset] = entry
+        if progress then
+            progress:receiving(i, count, pack_bytes_read)
+        end
+        Progress.maybe(progress or Decode)
+    end
+
+    local resolved_deltas = 0
+    local resolve
+
+    local function find_by_oid(oid)
+        local existing = by_oid[oid]
+        if existing then
+            return existing
+        end
+        for i = 1, #entries do
+            local candidate = entries[i]
+            if not candidate.resolving then
+                local _, _, candidate_oid = resolve(candidate)
+                if candidate_oid == oid then
+                    return candidate
+                end
+            end
+        end
+    end
+
+    resolve = function(entry)
+        if entry.kind then
+            return entry.kind, entry.content, entry.oid
+        end
+        entry.resolving = true
+        if entry.pack_type >= 1 and entry.pack_type <= 4 then
+            entry.kind = type_names[entry.pack_type]
+        else
+            local base = entry.base_offset and by_offset[entry.base_offset] or find_by_oid(entry.base_oid)
+            if not base then
+                error("thin pack references missing base")
+            end
+            local base_kind, base_content = resolve(base)
+            entry.kind = base_kind
+            entry.content = apply_delta(base_content, entry.content, progress)
+            resolved_deltas = resolved_deltas + 1
+            if progress then
+                progress:resolving(resolved_deltas, delta_total)
+            end
+        end
+        entry.oid = object_oid(entry.kind, entry.content)
+        by_oid[entry.oid] = entry
+        entry.resolving = nil
+        return entry.kind, entry.content, entry.oid
+    end
+
+    for i = 1, #entries do
+        resolve(entries[i])
+        Progress.maybe(progress or Decode)
+    end
+    if progress and delta_total == 0 then
+        progress:resolving(0, 0)
+    end
+    return entries
+end
+
+local function parse_pack_entries(data, progress)
+    if data:sub(1, 4) ~= "PACK" then
+        error("upload-pack response did not contain a PACK")
+    end
+    local version = read_be32(data, 5)
+    if version ~= 2 and version ~= 3 then
+        error("unsupported pack version " .. tostring(version))
+    end
+    local count = read_be32(data, 9)
+    local pos = 13
+    local entries = {}
+    local by_offset = {}
+    local delta_total = 0
+
+    for i = 1, count do
+        local offset = pos
+        local c = Util.byte(data, pos)
+        pos = pos + 1
+        local obj_type = band(rshift(c, 4), 7)
+        local size = band(c, 15)
+        local shift = 4
+        while band(c, 0x80) ~= 0 do
+            c = Util.byte(data, pos)
+            pos = pos + 1
+            size = size + lshift(band(c, 0x7f), shift)
+            shift = shift + 7
+        end
+
+        local base_offset
+        local base_oid
+        if obj_type == 6 then
+            delta_total = delta_total + 1
+            local b = Util.byte(data, pos)
+            pos = pos + 1
+            base_offset = band(b, 0x7f)
+            while band(b, 0x80) ~= 0 do
+                b = Util.byte(data, pos)
+                pos = pos + 1
+                base_offset = lshift(base_offset + 1, 7) + band(b, 0x7f)
+            end
+            base_offset = offset - base_offset
+        elseif obj_type == 7 then
+            delta_total = delta_total + 1
+            base_oid = Util.bin_to_hex(data:sub(pos, pos + 19))
+            pos = pos + 20
+        end
+
+        local compressed_pos = pos
+        local _, consumed = Zlib.inflate(data, pos)
+        pos = pos + consumed
+        local entry = {
+            offset = offset,
+            pack_type = obj_type,
+            size = size,
+            compressed_pos = compressed_pos,
+            base_offset = base_offset,
+            base_oid = base_oid,
+        }
+        entries[#entries + 1] = entry
+        by_offset[offset] = entry
+        if progress then
+            progress:receiving(i, count, pos - 1)
+        end
+        Progress.maybe(progress or Decode)
+    end
+
+    return entries, by_offset, delta_total
+end
+
+local function resolve_pack_entries(data, entries, by_offset, delta_total, progress)
+    local by_oid = {}
+    local resolved_deltas = 0
+    local resolve
+
+    local function inflate_entry(entry)
+        return Zlib.inflate(data, entry.compressed_pos)
+    end
+
+    local function find_by_oid(oid)
+        local existing = by_oid[oid]
+        if existing then
+            return existing
+        end
+        for i = 1, #entries do
+            local candidate = entries[i]
+            if not candidate.resolving then
+                local _, _, candidate_oid = resolve(candidate)
+                if candidate_oid == oid then
+                    return candidate
+                end
+            end
+        end
+    end
+
+    resolve = function(entry)
+        if entry.oid then
+            if entry.resolved_content then
+                return entry.kind, entry.resolved_content, entry.oid
+            end
+            local content = inflate_entry(entry)
+            if entry.pack_type >= 1 and entry.pack_type <= 4 then
+                return entry.kind, content, entry.oid
+            end
+            local base = entry.base_offset and by_offset[entry.base_offset] or find_by_oid(entry.base_oid)
+            if not base then
+                error("thin pack references missing base")
+            end
+            local base_kind, base_content = resolve(base)
+            return base_kind, apply_delta(base_content, content, progress), entry.oid
+        end
+        entry.resolving = true
+        local content = inflate_entry(entry)
+        if entry.pack_type >= 1 and entry.pack_type <= 4 then
+            entry.kind = type_names[entry.pack_type]
+        else
+            local base = entry.base_offset and by_offset[entry.base_offset] or find_by_oid(entry.base_oid)
+            if not base then
+                error("thin pack references missing base")
+            end
+            local base_kind, base_content = resolve(base)
+            entry.kind = base_kind
+            content = apply_delta(base_content, content, progress)
+            resolved_deltas = resolved_deltas + 1
+            if progress then
+                progress:resolving(resolved_deltas, delta_total)
+            end
+        end
+        if entry.pack_type == 6 or entry.pack_type == 7 then
+            entry.resolved_content = content
+        end
+        entry.oid = object_oid(entry.kind, content)
+        by_oid[entry.oid] = entry
+        entry.resolving = nil
+        return entry.kind, content, entry.oid
+    end
+
+    for i = 1, #entries do
+        resolve(entries[i])
+        Progress.maybe(progress or Decode)
+    end
+    for i = 1, #entries do
+        entries[i].resolved_content = nil
+    end
+    return by_oid
+end
+
+function Decode.index_pack(data, progress)
+    local entries, by_offset, delta_total = parse_pack_entries(data, progress)
+    resolve_pack_entries(data, entries, by_offset, delta_total, progress)
+    return entries
+end
+
+function Decode.read_object(data, entries, oid, progress)
+    local by_offset = {}
+    local by_oid = {}
+    for i = 1, #entries do
+        local entry = entries[i]
+        by_offset[entry.offset] = entry
+        if entry.oid then
+            by_oid[entry.oid] = entry
+        end
+    end
+    local target = by_oid[oid]
+    if not target then
+        error("object not found in pack: " .. oid)
+    end
+    local resolve
+    resolve = function(entry)
+        local content = Zlib.inflate(data, entry.compressed_pos)
+        if entry.pack_type >= 1 and entry.pack_type <= 4 then
+            return type_names[entry.pack_type], content
+        end
+        local base = entry.base_offset and by_offset[entry.base_offset] or by_oid[entry.base_oid]
+        if not base then
+            error("thin pack references missing base")
+        end
+        local base_kind, base_content = resolve(base)
+        return base_kind, apply_delta(base_content, content, progress)
+    end
+    return resolve(target)
+end
+
+return Decode

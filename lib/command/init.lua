@@ -1,0 +1,125 @@
+local Repo = loadModule("lib.repo")
+
+local Command = {}
+
+local function cwd_argv(method)
+    return function(argv, env)
+        Repo[method](argv, env.cwd)
+    end
+end
+
+local function argv_only(method)
+    return function(argv)
+        Repo[method](argv)
+    end
+end
+
+Command.clone = function(argv)
+    Repo.clone(argv[1], argv[2])
+end
+
+Command.fetch = cwd_argv("fetch")
+Command.pull = cwd_argv("pull")
+Command.push = cwd_argv("push")
+Command["ls-remote"] = loadModule("lib.command.ls_remote").cli
+Command.credential = argv_only("credential")
+Command.remote = loadModule("lib.command.remote").cli
+
+Command.init = function(argv)
+    Repo.init(argv[1] or ".")
+end
+
+Command["init-db"] = function(argv)
+    Repo.init_db(argv[1] or ".")
+end
+
+Command.add = loadModule("lib.command.add").cli
+Command.stage = Command.add
+Command.commit = loadModule("lib.command.commit").cli
+Command.branch = loadModule("lib.command.branch").cli
+Command.checkout = loadModule("lib.command.checkout").cli
+Command.switch = loadModule("lib.command.switch")
+Command.reset = loadModule("lib.command.reset").cli
+Command.restore = loadModule("lib.command.restore").cli
+Command.rm = loadModule("lib.command.rm").cli
+Command.mv = loadModule("lib.command.mv").cli
+Command.clean = loadModule("lib.command.clean").cli
+Command.status = loadModule("lib.command.status").cli
+
+Command.diff = loadModule("lib.command.diff").cli
+Command.apply = loadModule("lib.command.apply").cli
+Command.log = loadModule("lib.command.log").cli
+Command.whatchanged = loadModule("lib.command.log").whatchanged_cli
+Command.show = loadModule("lib.command.show").cli
+Command["rev-parse"] = loadModule("lib.command.rev_parse").cli
+Command["rev-list"] = loadModule("lib.command.rev_list").cli
+Command["show-ref"] = loadModule("lib.command.show_ref").cli
+Command.tag = loadModule("lib.command.tag").cli
+Command["cat-file"] = loadModule("lib.command.cat_file").cli
+Command["ls-tree"] = loadModule("lib.command.ls_tree").cli
+Command["ls-files"] = loadModule("lib.command.ls_files").cli
+Command["hash-object"] = loadModule("lib.command.hash_object").cli
+Command["checkout-index"] = loadModule("lib.command.checkout_index").cli
+Command["read-tree"] = loadModule("lib.command.read_tree").cli
+
+Command["write-tree"] = loadModule("lib.command.write_tree").cli
+
+Command.mktree = loadModule("lib.command.mktree").cli
+Command.mktag = loadModule("lib.command.mktag").cli
+Command["commit-tree"] = loadModule("lib.command.commit_tree").cli
+Command["update-index"] = loadModule("lib.command.update_index").cli
+Command["diff-tree"] = loadModule("lib.command.diff").tree_cli
+Command["diff-index"] = loadModule("lib.command.diff").index_cli
+Command["diff-files"] = loadModule("lib.command.diff").files_cli
+Command["update-ref"] = loadModule("lib.command.update_ref").cli
+Command["symbolic-ref"] = loadModule("lib.command.symbolic_ref").cli
+Command["for-each-ref"] = loadModule("lib.command.for_each_ref").cli
+Command.grep = loadModule("lib.command.grep").cli
+Command["check-ignore"] = loadModule("lib.command.check_ignore").cli
+Command["check-attr"] = loadModule("lib.command.check_attr").cli
+Command["check-mailmap"] = loadModule("lib.command.check_mailmap").cli
+Command.notes = loadModule("lib.command.notes").cli
+Command.replace = loadModule("lib.command.replace").cli
+Command["name-rev"] = loadModule("lib.command.name_rev").cli
+Command["show-branch"] = loadModule("lib.command.show_branch").cli
+Command["unpack-file"] = loadModule("lib.command.unpack_file").cli
+Command.cherry = loadModule("lib.command.cherry").cli
+Command.shortlog = loadModule("lib.command.shortlog").cli
+Command["count-objects"] = loadModule("lib.command.count_objects").cli
+Command["merge-base"] = loadModule("lib.command.merge_base").cli
+Command["merge-file"] = loadModule("lib.command.merge_file").cli
+Command.merge = loadModule("lib.command.merge").cli
+Command.rebase = loadModule("lib.command.rebase").cli
+Command["cherry-pick"] = loadModule("lib.command.cherry_pick").cli
+Command.revert = loadModule("lib.command.revert").cli
+Command.stash = loadModule("lib.command.stash").cli
+Command.describe = loadModule("lib.command.describe").cli
+Command.archive = cwd_argv("archive")
+
+Command["get-tar-commit-id"] = function()
+    Repo.get_tar_commit_id()
+end
+
+Command.config = loadModule("lib.command.config").cli
+Command.reflog = loadModule("lib.reflog").cli
+Command["check-ref-format"] = loadModule("lib.command.check_ref_format").cli
+Command["pack-refs"] = loadModule("lib.command.pack_refs").cli
+Command["update-server-info"] = loadModule("lib.command.update_server_info").cli
+Command.fsck = loadModule("lib.command.fsck").cli
+Command["fsck-objects"] = Command.fsck
+Command["verify-commit"] = loadModule("lib.command.verify_commit").cli
+Command["verify-tag"] = loadModule("lib.command.verify_tag").cli
+Command.prune = loadModule("lib.command.prune").cli
+Command.stripspace = loadModule("lib.command.stripspace").cli
+Command["interpret-trailers"] = loadModule("lib.command.interpret_trailers").cli
+Command.var = loadModule("lib.command.var").cli
+Command["fmt-merge-msg"] = cwd_argv("fmt_merge_msg")
+Command.column = argv_only("column")
+Command.mailsplit = cwd_argv("mailsplit")
+Command.mailinfo = cwd_argv("mailinfo")
+Command["show-index"] = argv_only("show_index")
+Command["verify-pack"] = cwd_argv("verify_pack")
+Command["prune-packed"] = cwd_argv("prune_packed")
+Command["unpack-objects"] = cwd_argv("unpack_objects")
+
+return Command

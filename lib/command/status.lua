@@ -1,0 +1,191 @@
+local Args = loadModule("lib.args")
+local FS = loadModule("lib.fs")
+local Objects = loadModule("lib.objects")
+local Path = loadModule("lib.path")
+local Refs = loadModule("lib.refs")
+local Tree = loadModule("lib.tree")
+local Worktree = loadModule("lib.worktree")
+
+local Status = {}
+
+local function parse_status_args(args)
+    local parsed = Args.parse(args or {}, {
+        options = {
+            porcelain = "optional",
+            u = "optional",
+            ["untracked-files"] = "optional",
+        },
+    })
+    local opts = {
+        short = parsed.flags.s or parsed.flags.short or false,
+        porcelain = parsed.flags.porcelain or parsed.options.porcelain ~= nil or false,
+        untracked = "all",
+    }
+    if opts.porcelain then
+        opts.short = true
+    end
+    local untracked = parsed.options.u or parsed.options["untracked-files"]
+    if parsed.flags.u or parsed.flags["untracked-files"] then
+        untracked = "all"
+    end
+    if untracked == "no" or untracked == "all" or untracked == "normal" then
+        opts.untracked = untracked
+    end
+    return opts
+end
+
+local function change_label(code)
+    if code == "A" then
+        return "new file:   "
+    elseif code == "D" then
+        return "deleted:    "
+    end
+    return "modified:   "
+end
+
+local function sorted_keys(map)
+    local out = {}
+    for path in pairs(map) do
+        out[#out + 1] = path
+    end
+    table.sort(out)
+    return out
+end
+
+function Status.run(cwd, args)
+    local repo, git_dir = Path.require_repo(cwd or ".")
+    local opts = parse_status_args(args)
+    local index = Objects.read_index(git_dir)
+    local head = Refs.head_oid(git_dir)
+    local has_commits = head ~= nil and head ~= ""
+    local head_index = has_commits and Tree.commit_index(git_dir, head) or {}
+    local files = {}
+    Worktree.list_files(repo, "", files, nil, { git_dir = git_dir, index = index })
+    local staged, unstaged, seen, untracked = {}, {}, {}, {}
+    for p, e in pairs(index) do
+        local head_entry = head_index[p]
+        if not head_entry then
+            staged[p] = "A"
+        elseif head_entry.oid ~= e.oid or head_entry.mode ~= e.mode then
+            staged[p] = "M"
+        end
+    end
+    for p in pairs(head_index) do
+        if not index[p] then
+            staged[p] = "D"
+        end
+    end
+    for _, p in ipairs(files) do
+        seen[p] = true
+        local e = index[p]
+        local oid = Objects.object_oid("blob", FS.read_file(FS.path_join(repo, p)))
+        if not e then
+            untracked[#untracked + 1] = p
+        elseif e.oid ~= oid then
+            unstaged[p] = "M"
+        end
+    end
+    for p in pairs(index) do
+        if not seen[p] then
+            unstaged[p] = "D"
+        end
+    end
+    table.sort(untracked)
+
+    if opts.untracked == "no" then
+        untracked = {}
+    end
+
+    if opts.short then
+        local paths = {}
+        for p in pairs(staged) do paths[p] = true end
+        for p in pairs(unstaged) do paths[p] = true end
+        for _, p in ipairs(sorted_keys(paths)) do
+            print((staged[p] or " ") .. (unstaged[p] or " ") .. " " .. p)
+        end
+        for _, p in ipairs(untracked) do
+            print("?? " .. p)
+        end
+        return
+    end
+
+    local branch = Refs.current_branch(git_dir) or "detached HEAD"
+    local staged_paths = sorted_keys(staged)
+    local unstaged_paths = sorted_keys(unstaged)
+    local has_changes = #staged_paths > 0 or #unstaged_paths > 0 or #untracked > 0
+
+    print("On branch " .. branch)
+    if not has_commits then
+        print("")
+        print("No commits yet")
+    end
+    if not has_changes then
+        if not has_commits then
+            print("")
+            print("nothing to commit (create/copy files and use \"git add\" to track)")
+        else
+            print("nothing to commit, working tree clean")
+        end
+        return
+    end
+
+    local printed_section = false
+    if #staged_paths > 0 then
+        if not has_commits then
+            print("")
+        end
+        print("Changes to be committed:")
+        print("  (use \"git restore --staged <file>...\" to unstage)")
+        for _, p in ipairs(staged_paths) do
+            print("\t" .. change_label(staged[p]) .. p)
+        end
+        printed_section = true
+    end
+    if #unstaged_paths > 0 then
+        if not has_commits then
+            print("")
+        elseif printed_section then
+            print("")
+        end
+        print("Changes not staged for commit:")
+        local has_deleted = false
+        for _, p in ipairs(unstaged_paths) do
+            has_deleted = has_deleted or unstaged[p] == "D"
+        end
+        if has_deleted then
+            print("  (use \"git add/rm <file>...\" to update what will be committed)")
+        else
+            print("  (use \"git add <file>...\" to update what will be committed)")
+        end
+        print("  (use \"git restore <file>...\" to discard changes in working directory)")
+        for _, p in ipairs(unstaged_paths) do
+            print("\t" .. change_label(unstaged[p]) .. p)
+        end
+        printed_section = true
+    end
+    if #untracked > 0 then
+        if printed_section or not has_commits then
+            print("")
+        end
+        print("Untracked files:")
+        print("  (use \"git add <file>...\" to include in what will be committed)")
+        for _, p in ipairs(untracked) do
+            print("\t" .. p)
+        end
+        printed_section = true
+    end
+    if #staged_paths == 0 then
+        print("")
+        if #unstaged_paths > 0 then
+            print("no changes added to commit (use \"git add\" and/or \"git commit -a\")")
+        else
+            print("nothing added to commit but untracked files present (use \"git add\" to track)")
+        end
+    end
+end
+
+function Status.cli(argv, env)
+    return Status.run(env.cwd, argv)
+end
+
+return Status
