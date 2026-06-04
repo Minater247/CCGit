@@ -2,7 +2,9 @@
 
 It's `git` for ComputerCraft!
 
-Handles HTTP/S repositories and the commands listed below.
+<img width="1512" height="982" alt="Screenshot 2026-06-03 at 4 18 48 PM" src="https://github.com/user-attachments/assets/b071d055-f73a-4b79-a3e8-24d9eadce2a6" />
+
+Handles HTTP/S repositories and most `git` commands.
 
 This repository was initialized and all work has been done with this project!
 
