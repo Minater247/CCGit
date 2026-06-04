@@ -22,6 +22,7 @@ function Mv.run(args, cwd)
     local index = Objects.read_index(git_dir)
     if index[src] then
         index[dest] = index[src]
+        index[dest]._refresh_stat = true
         index[src] = nil
         Objects.write_index(git_dir, index, repo)
     end

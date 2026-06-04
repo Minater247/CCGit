@@ -28,6 +28,7 @@ local function index_add_file(repo, git_dir, index, rel, opts)
     entry.mode = entry.mode or "100644"
     entry.oid = oid
     entry.size = #content
+    entry._refresh_stat = true
     if opts.chmod == "+x" then
         entry.mode = "100755"
     elseif opts.chmod == "-x" then

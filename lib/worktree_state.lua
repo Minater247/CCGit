@@ -1,0 +1,72 @@
+local FS = loadModule("lib.fs")
+local Objects = loadModule("lib.objects")
+
+local WorktreeState = {}
+
+local function stat_mtime(attrs)
+    local modified = attrs.modified or 0
+    return math.floor(modified / 1000), math.floor(((modified % 1000) * 1000000) / 1000000), modified
+end
+
+local function entry_mtime(entry)
+    return entry.mtime, math.floor((entry.mtime_nsec or 0) / 1000000)
+end
+
+function WorktreeState.index_modified(git_dir)
+    local path = FS.path_join(git_dir, "index")
+    if not FS.exists(path) then
+        return nil
+    end
+    return FS.attributes(path).modified or 0
+end
+
+function WorktreeState.state(repo, path, entry, index_modified)
+    local full = FS.path_join(repo, path)
+    if not FS.exists(full) or FS.isDir(full) then
+        return "deleted"
+    end
+    local attrs = FS.attributes(full)
+    if entry.size and entry.size ~= (attrs.size or 0) then
+        return "modified"
+    end
+    if not entry.mtime then
+        return "check"
+    end
+    local mtime, mtime_ms, modified = stat_mtime(attrs)
+    local comparable_ms = (entry.mtime_nsec or 0) % 1000000 == 0
+    local entry_sec, entry_ms = entry_mtime(entry)
+    local same_mtime = entry_sec == mtime and (not comparable_ms or entry_ms == mtime_ms)
+    if same_mtime then
+        if index_modified and modified > index_modified then
+            return "modified"
+        elseif index_modified and modified == index_modified then
+            return "check"
+        end
+        return "clean"
+    end
+    return "modified"
+end
+
+function WorktreeState.oid(repo, path)
+    return Objects.object_oid("blob", FS.read_file(FS.path_join(repo, path)))
+end
+
+function WorktreeState.content(repo, path)
+    return FS.read_file(FS.path_join(repo, path))
+end
+
+function WorktreeState.changed(repo, path, entry, index_modified)
+    local state = WorktreeState.state(repo, path, entry, index_modified)
+    if state == "deleted" then
+        return true, state
+    end
+    if state == "modified" then
+        return true, state
+    end
+    if state == "check" then
+        return WorktreeState.oid(repo, path) ~= entry.oid, state
+    end
+    return false, state
+end
+
+return WorktreeState

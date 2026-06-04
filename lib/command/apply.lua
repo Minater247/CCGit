@@ -96,7 +96,12 @@ function Apply.run(args, cwd)
                 new_index[item.path] = nil
             else
                 local oid = Objects.write_loose(git_dir, "blob", item.content)
-                new_index[item.path] = { mode = "100644", oid = oid, size = #item.content }
+                new_index[item.path] = {
+                    mode = "100644",
+                    oid = oid,
+                    size = #item.content,
+                    _refresh_stat = not cached,
+                }
             end
         end
     end

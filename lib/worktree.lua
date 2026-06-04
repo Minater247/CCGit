@@ -82,7 +82,7 @@ function Worktree.add_path(repo, git_dir, index, rel, progress)
     end
     local content = FS.read_file(full)
     local oid = Objects.write_loose(git_dir, "blob", content)
-    index[rel] = { mode = "100644", oid = oid, size = #content }
+    index[rel] = { mode = "100644", oid = oid, size = #content, _refresh_stat = true }
 end
 
 return Worktree

@@ -30,6 +30,10 @@ function CLI.main(argv, version)
         print("ccgit version " .. version)
         return 0
     end
+    if cmd == "gud" then
+        print("lmao")
+        return 0
+    end
     table.remove(argv, 1)
     if has_help_flag(argv) then
         CLI.print_help()

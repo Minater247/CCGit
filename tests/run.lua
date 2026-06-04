@@ -1073,6 +1073,38 @@ test("checkout refuses to overwrite local changes before moving HEAD", function(
     eq("checkout side unchanged", I.FS.read_file(repo .. "/.git/refs/heads/side"), first .. "\n")
 end)
 
+test("checkout safety does not hash tracked files with decisive stat changes", function()
+    local repo = tmpdir("checkout-stat-fast")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "one\n")
+    CCGit.add({ "file.txt" }, repo)
+    CCGit.commit("first", { cwd = repo })
+    CCGit.branch({ "side" }, repo)
+    I.FS.write_file(repo .. "/file.txt", "two\n")
+    CCGit.add({ "file.txt" }, repo)
+    CCGit.commit("second", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "local edit\n")
+
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/file.txt" then
+            error("checkout safety hashed decisive worktree change")
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        expect_error("checkout dirty tracked stat", function()
+            CCGit.checkout("side", { cwd = repo })
+        end, "Your local changes to the following files would be overwritten by checkout")
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
+end)
+
 test("push sends receive-pack request with credentials and pack", function()
     local root = tmpdir("push-smart-http")
     local repo = root .. "/repo"
@@ -1139,6 +1171,7 @@ test("push sends receive-pack request with credentials and pack", function()
     local config = I.FS.read_file(repo .. "/.git/config")
     truthy("push set upstream remote", config:find("remote = origin", 1, true))
     truthy("push set upstream merge", config:find("merge = refs/heads/main", 1, true))
+    eq("push updates remote tracking ref", I.FS.read_file(repo .. "/.git/refs/remotes/origin/main"), head .. "\n")
 
     _G.CCGIT_CREDENTIAL_STORE = old_store
 end)
@@ -1285,11 +1318,14 @@ test("push uses configured upstream for no-op push", function()
     capture_print(function()
         CCGit.push({ "-u", "origin", "main" }, repo, { transport = transport, quiet = true })
     end)
+    eq("initial push writes tracking ref", I.FS.read_file(repo .. "/.git/refs/remotes/origin/main"), head .. "\n")
+    I.FS.delete(repo .. "/.git/refs/remotes/origin/main")
     local out = capture_print(function()
         CCGit.push({ "origin" }, repo, { transport = transport })
     end)
     eq("push up to date output", out, "Everything up-to-date")
     eq("push up to date did not post again", posts, 1)
+    eq("up-to-date push repairs tracking ref", I.FS.read_file(repo .. "/.git/refs/remotes/origin/main"), head .. "\n")
     I.FS.write_file(repo .. "/README.md", "dirty unstaged\n")
     out = capture_print(function()
         CCGit.push({ "origin" }, repo, { transport = transport })
@@ -1770,6 +1806,82 @@ test("status flag parity matches native git", function()
     local native_short = run_native_command("git -C " .. shell_quote(git_repo) .. " status --short")
     eq("cli status --short git exit", native_short.code, 0)
     eq("cli status --short", cli_status, native_short.stdout)
+end)
+
+test("status reads objects from native packfiles", function()
+    local repo = tmpdir("packed-status")
+    git_init_main(repo)
+    write_native_file(repo .. "/file.txt", "packed\n")
+    assert_command("git -C " .. shell_quote(repo) .. " add file.txt")
+    assert_command("git -C " .. shell_quote(repo) .. " commit -m packed >/dev/null 2>&1")
+    assert_command("git -C " .. shell_quote(repo) .. " gc --prune=now >/dev/null 2>&1")
+    local saw_pack = false
+    for _, name in ipairs(I.FS.list(repo .. "/.git/objects/pack")) do
+        saw_pack = saw_pack or name:match("%.pack$") ~= nil
+    end
+    truthy("native pack exists", saw_pack)
+    assert_native_display_parity("packed status", repo, repo, "status", function()
+        CCGit.status(repo)
+    end)
+end)
+
+test("status does not hash tracked files with decisive stat changes", function()
+    local repo = tmpdir("status-stat-fast")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "a\n")
+    CCGit.add({ "file.txt" }, repo)
+    CCGit.commit("initial", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "longer\n")
+
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/file.txt" then
+            error("status hashed decisive size change")
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        return capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
+    eq("size changed status", output_or_err, " M file.txt")
+end)
+
+test("status does not hash tracked files with same-size stat changes", function()
+    local repo = tmpdir("status-stat-same-size")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "abcd\n")
+    CCGit.add({ "file.txt" }, repo)
+    CCGit.commit("initial", { cwd = repo })
+    assert_command("sleep 1")
+    I.FS.write_file(repo .. "/file.txt", "wxyz\n")
+
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/file.txt" then
+            error("status hashed same-size stat change")
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        return capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
+    eq("same-size changed status", output_or_err, " M file.txt")
 end)
 
 test("worktree commands honor gitignore", function()
@@ -2321,6 +2433,38 @@ test("read-tree update refuses to overwrite local changes", function()
     eq("read-tree preserved index", capture_print(function()
         CCGit.write_tree(repo)
     end), head_tree.stdout:gsub("\n$", ""))
+end)
+
+test("read-tree update safety does not hash tracked files with decisive stat changes", function()
+    local repo = tmpdir("read-tree-stat-fast")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "one\n")
+    CCGit.add({ "." }, repo)
+    local first = CCGit.commit("first", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "two\n")
+    CCGit.add({ "." }, repo)
+    CCGit.commit("second", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "local edit\n")
+
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/file.txt" then
+            error("read-tree safety hashed decisive worktree change")
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        local err = capture_error(function()
+            CCGit.read_tree({ "-u", first }, repo)
+        end)
+        truthy("read-tree overwrite message", err:find("would be overwritten by read%-tree") ~= nil)
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
 end)
 
 test("diff plumbing read-tree checkout-index and mktree match native git", function()

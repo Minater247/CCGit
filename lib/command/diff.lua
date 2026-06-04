@@ -1,5 +1,4 @@
 local Color = loadModule("lib.color")
-local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
 local Progress = loadModule("lib.progress")
@@ -7,6 +6,7 @@ local Refs = loadModule("lib.refs")
 local Revision = loadModule("lib.revision")
 local Text = loadModule("lib.text")
 local Tree = loadModule("lib.tree")
+local WorktreeState = loadModule("lib.worktree_state")
 
 local Diff = {}
 
@@ -60,6 +60,112 @@ local function has_path_filter(paths)
     return false
 end
 
+local function range_text(start_line, count)
+    if count == 0 then
+        return tostring(math.max(start_line - 1, 0)) .. ",0"
+    end
+    if count == 1 then
+        return tostring(start_line)
+    end
+    return tostring(start_line) .. "," .. tostring(count)
+end
+
+local function diff_ops(old_lines, new_lines)
+    local ops = {}
+    local i, j = 1, 1
+    local lookahead = 64
+    while i <= #old_lines or j <= #new_lines do
+        if i <= #old_lines and j <= #new_lines and old_lines[i] == new_lines[j] then
+            ops[#ops + 1] = { op = " ", text = old_lines[i], old = i, new = j }
+            i, j = i + 1, j + 1
+        elseif i > #old_lines then
+            ops[#ops + 1] = { op = "+", text = new_lines[j], old = i, new = j }
+            j = j + 1
+        elseif j > #new_lines then
+            ops[#ops + 1] = { op = "-", text = old_lines[i], old = i, new = j }
+            i = i + 1
+        else
+            local best_a, best_b
+            for a = 0, math.min(lookahead, #old_lines - i) do
+                for b = 0, math.min(lookahead, #new_lines - j) do
+                    if old_lines[i + a] == new_lines[j + b] then
+                        if not best_a or a + b < best_a + best_b then
+                            best_a, best_b = a, b
+                        end
+                    end
+                end
+            end
+            if best_a then
+                for n = 0, best_a - 1 do
+                    ops[#ops + 1] = { op = "-", text = old_lines[i + n], old = i + n, new = j }
+                end
+                for n = 0, best_b - 1 do
+                    ops[#ops + 1] = { op = "+", text = new_lines[j + n], old = i + best_a, new = j + n }
+                end
+                i, j = i + best_a, j + best_b
+            else
+                ops[#ops + 1] = { op = "-", text = old_lines[i], old = i, new = j }
+                ops[#ops + 1] = { op = "+", text = new_lines[j], old = i + 1, new = j }
+                i, j = i + 1, j + 1
+            end
+        end
+    end
+    return ops
+end
+
+local function print_hunks(old_lines, new_lines, opts)
+    local ops = diff_ops(old_lines, new_lines)
+    local change_positions = {}
+    for i, op in ipairs(ops) do
+        if op.op ~= " " then
+            change_positions[#change_positions + 1] = i
+        end
+    end
+    local c = 1
+    local context = 3
+    while c <= #change_positions do
+        local first_change = change_positions[c]
+        local last_change = first_change
+        c = c + 1
+        while c <= #change_positions and change_positions[c] <= last_change + context * 2 + 1 do
+            last_change = change_positions[c]
+            c = c + 1
+        end
+        local first = math.max(1, first_change - context)
+        local last = math.min(#ops, last_change + context)
+        local old_start, new_start
+        local old_count, new_count = 0, 0
+        for i = first, last do
+            local op = ops[i]
+            if op.op ~= "+" then
+                old_start = old_start or op.old
+                old_count = old_count + 1
+            end
+            if op.op ~= "-" then
+                new_start = new_start or op.new
+                new_count = new_count + 1
+            end
+            old_start = old_start or op.old
+            new_start = new_start or op.new
+        end
+        Color.print(opts.use_color, "diff_hunk", string.format(
+            "@@ -%s +%s @@",
+            range_text(old_start or 1, old_count),
+            range_text(new_start or 1, new_count)
+        ))
+        for i = first, last do
+            local op = ops[i]
+            if op.op == "-" then
+                Color.print(opts.use_color, "diff_removed", "-" .. op.text)
+            elseif op.op == "+" then
+                Color.print(opts.use_color, "diff_added", "+" .. op.text)
+            else
+                print(" " .. op.text)
+            end
+        end
+    end
+end
+
 local function print_file_diff_with_opts(path, old_content, new_content, opts)
     local old_lines = Text.content_lines(old_content)
     local new_lines = Text.content_lines(new_content)
@@ -69,15 +175,7 @@ local function print_file_diff_with_opts(path, old_content, new_content, opts)
     Color.print(opts.use_color, "diff_meta", "index " .. old_oid .. ".." .. new_oid .. " 100644")
     Color.print(opts.use_color, "diff_meta", "--- a/" .. path)
     Color.print(opts.use_color, "diff_meta", "+++ b/" .. path)
-    local old_range = #old_lines == 1 and "1" or ("1," .. tostring(#old_lines))
-    local new_range = #new_lines == 1 and "1" or ("1," .. tostring(#new_lines))
-    Color.print(opts.use_color, "diff_hunk", string.format("@@ -%s +%s @@", old_range, new_range))
-    for _, line in ipairs(old_lines) do
-        Color.print(opts.use_color, "diff_removed", "-" .. line)
-    end
-    for _, line in ipairs(new_lines) do
-        Color.print(opts.use_color, "diff_added", "+" .. line)
-    end
+    print_hunks(old_lines, new_lines, opts)
 end
 
 local function mode6(mode)
@@ -154,15 +252,22 @@ end
 
 local function worktree_index(repo, git_dir, base_index, zero_changed_oid)
     local out = {}
+    local index_modified = WorktreeState.index_modified(git_dir)
     for path, entry in pairs(base_index) do
-        local full = FS.path_join(repo, path)
-        if FS.exists(full) and not FS.isDir(full) then
-            local content = FS.read_file(full)
-            local oid = Objects.object_oid("blob", content)
-            if zero_changed_oid and oid ~= entry.oid then
+        local state = WorktreeState.state(repo, path, entry, index_modified)
+        if state == "clean" then
+            out[path] = { mode = entry.mode, oid = entry.oid, size = entry.size }
+        elseif state ~= "deleted" then
+            local oid
+            if zero_changed_oid and state == "modified" then
                 oid = Refs.zero_oid()
+            else
+                oid = WorktreeState.oid(repo, path)
+                if zero_changed_oid and oid ~= entry.oid then
+                    oid = Refs.zero_oid()
+                end
             end
-            out[path] = { mode = entry.mode, oid = oid, size = #content }
+            out[path] = { mode = entry.mode, oid = oid, size = entry.size }
         end
         Progress.maybe(Diff)
     end
@@ -177,6 +282,7 @@ function Diff.run(args, cwd)
     local opts = parse_diff_args(args)
     opts.use_color = Color.enabled(git_dir, "diff", opts.color)
     local index = Objects.read_index(git_dir)
+    local index_modified = WorktreeState.index_modified(git_dir)
     local paths = {}
     for p in pairs(index) do
         paths[#paths + 1] = p
@@ -186,15 +292,24 @@ function Diff.run(args, cwd)
     for _, p in ipairs(paths) do
         if (not has_path_filter(opts.paths)) or opts.paths[p] then
             local entry = index[p]
-            local old_kind, old_content = Objects.read_loose(git_dir, entry.oid)
-            if old_kind ~= "blob" then
-                error(entry.oid .. " is not a blob")
+            local state = WorktreeState.state(repo, p, entry, index_modified)
+            local changed_path = state == "modified" or state == "deleted"
+            local new_content
+            if state == "check" then
+                new_content = WorktreeState.content(repo, p)
+                changed_path = Objects.object_oid("blob", new_content) ~= entry.oid
             end
-            local full = FS.path_join(repo, p)
-            local new_content = FS.exists(full) and FS.read_file(full) or ""
-            local new_oid = Objects.object_oid("blob", new_content)
-            if new_oid ~= entry.oid then
-                changed[#changed + 1] = { path = p, old_content = old_content, new_content = new_content }
+            if changed_path then
+                local change = { path = p, deleted = state == "deleted" }
+                if not opts.name_only and not opts.name_status then
+                    local old_kind, old_content = Objects.read_loose(git_dir, entry.oid)
+                    if old_kind ~= "blob" then
+                        error(entry.oid .. " is not a blob")
+                    end
+                    change.old_content = old_content
+                    change.new_content = state == "deleted" and "" or (new_content or WorktreeState.content(repo, p))
+                end
+                changed[#changed + 1] = change
             end
         end
     end
@@ -206,7 +321,7 @@ function Diff.run(args, cwd)
     end
     if opts.name_status then
         for _, change in ipairs(changed) do
-            print("M\t" .. change.path)
+            print((change.deleted and "D" or "M") .. "\t" .. change.path)
         end
         return
     end

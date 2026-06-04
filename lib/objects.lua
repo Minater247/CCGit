@@ -8,6 +8,7 @@ local ConfigStore = loadModule("lib.config_store")
 local Refs = loadModule("lib.refs")
 
 local Objects = {}
+local pack_cache = {}
 
 function Objects.repo_git_dir(repo)
     return FS.path_join(repo, ".git")
@@ -46,7 +47,100 @@ function Objects.read_loose(git_dir, oid)
         local kind = header:match("^(%S+) ")
         return kind, inflated:sub(nul + 1)
     end
+    local kind, content = Objects.read_packed(git_dir, oid)
+    if kind then
+        return kind, content
+    end
     error("missing object " .. oid)
+end
+
+local function read_u32_be(data, pos)
+    local a, b, c, d = string.byte(data, pos, pos + 3)
+    return ((a or 0) * 16777216) + ((b or 0) * 65536) + ((c or 0) * 256) + (d or 0)
+end
+
+local function read_u64_be(data, pos)
+    return read_u32_be(data, pos) * 4294967296 + read_u32_be(data, pos + 4)
+end
+
+local function parse_pack_index(data)
+    local rows = {}
+    if data:sub(1, 4) == "\255tOc" then
+        local version = read_u32_be(data, 5)
+        if version ~= 2 then
+            error("unsupported pack index version " .. tostring(version))
+        end
+        local fanout_pos = 9
+        local count = read_u32_be(data, fanout_pos + 255 * 4)
+        local names_pos = fanout_pos + 256 * 4
+        local crcs_pos = names_pos + count * 20
+        local offsets_pos = crcs_pos + count * 4
+        local large_pos = offsets_pos + count * 4
+        for n = 1, count do
+            local raw_offset = read_u32_be(data, offsets_pos + (n - 1) * 4)
+            local offset = raw_offset
+            if raw_offset >= 2147483648 then
+                offset = read_u64_be(data, large_pos + (raw_offset - 2147483648) * 8)
+            end
+            rows[#rows + 1] = {
+                oid = Util.bin_to_hex(data:sub(names_pos + (n - 1) * 20, names_pos + n * 20 - 1)),
+                offset = offset,
+            }
+        end
+        return rows
+    end
+    local fanout_pos = 1
+    local count = read_u32_be(data, fanout_pos + 255 * 4)
+    local entries_pos = fanout_pos + 256 * 4
+    for n = 1, count do
+        local pos = entries_pos + (n - 1) * 24
+        rows[#rows + 1] = {
+            offset = read_u32_be(data, pos),
+            oid = Util.bin_to_hex(data:sub(pos + 4, pos + 23)),
+        }
+    end
+    return rows
+end
+
+local function repo_pack_cache(git_dir)
+    local cached = pack_cache[git_dir]
+    if cached then
+        return cached
+    end
+    cached = { oid_to_pack = {}, packs = {} }
+    pack_cache[git_dir] = cached
+    local pack_dir = FS.path_join(git_dir, "objects", "pack")
+    if not FS.exists(pack_dir) then
+        return cached
+    end
+    for _, name in ipairs(FS.list(pack_dir)) do
+        if name:match("%.idx$") then
+            local idx_path = FS.path_join(pack_dir, name)
+            local pack_path = idx_path:gsub("%.idx$", ".pack")
+            if FS.exists(pack_path) then
+                local pack_info = { idx_path = idx_path, pack_path = pack_path }
+                pack_info.oid_to_offset = {}
+                cached.packs[#cached.packs + 1] = pack_info
+                for _, row in ipairs(parse_pack_index(FS.read_file(idx_path))) do
+                    pack_info.oid_to_offset[row.oid] = row.offset + 1
+                    cached.oid_to_pack[row.oid] = pack_info
+                end
+            end
+        end
+    end
+    return cached
+end
+
+function Objects.read_packed(git_dir, oid)
+    local cache = repo_pack_cache(git_dir)
+    local pack_info = cache.oid_to_pack[oid]
+    if not pack_info then
+        return nil
+    end
+    if not pack_info.data then
+        pack_info.data = FS.read_file(pack_info.pack_path)
+    end
+    return Decode.read_object_at(pack_info.data, pack_info.oid_to_offset[oid], oid, pack_info.oid_to_offset)
 end
 
 function Objects.write_pack_entries_loose(git_dir, pack, entries, progress)
@@ -163,7 +257,15 @@ function Objects.read_index(git_dir)
     local pos = 13
     for _ = 1, count do
         local entry_start = pos
+        local ctime = be32(data, pos)
+        local ctime_nsec = be32(data, pos + 4)
+        local mtime = be32(data, pos + 8)
+        local mtime_nsec = be32(data, pos + 12)
+        local dev = be32(data, pos + 16)
+        local ino = be32(data, pos + 20)
         local mode = be32(data, pos + 24)
+        local uid = be32(data, pos + 28)
+        local gid = be32(data, pos + 32)
         local size = be32(data, pos + 36)
         local oid = Util.bin_to_hex(data:sub(pos + 40, pos + 59))
         local flags = be16(data, pos + 60)
@@ -182,6 +284,14 @@ function Objects.read_index(git_dir)
         index[name] = {
             mode = format_mode(mode),
             oid = oid,
+            ctime = ctime,
+            ctime_nsec = ctime_nsec,
+            mtime = mtime,
+            mtime_nsec = mtime_nsec,
+            dev = dev,
+            ino = ino,
+            uid = uid,
+            gid = gid,
             size = size,
             assume_unchanged = flags >= 32768,
             skip_worktree = extended and (extended % 32768) >= 16384 or false,
@@ -204,23 +314,42 @@ function Objects.read_index_version(git_dir)
     return be32(data, 5)
 end
 
-local function read_index_stat(repo, path)
+local function stored_index_stat(entry)
+    return {
+        ctime = entry.ctime or 0,
+        ctime_nsec = entry.ctime_nsec or 0,
+        mtime = entry.mtime or 0,
+        mtime_nsec = entry.mtime_nsec or 0,
+        dev = entry.dev or 0,
+        ino = entry.ino or 0,
+        uid = entry.uid or 0,
+        gid = entry.gid or 0,
+        size = entry.size or 0,
+    }
+end
+
+local function read_index_stat(repo, path, entry)
+    if not entry._refresh_stat then
+        return stored_index_stat(entry)
+    end
     local full = repo and FS.path_join(repo, path)
     if full and FS.exists(full) and not FS.isDir(full) then
         local attrs = FS.attributes(full)
+        local created = attrs.created or attrs.modified or 0
+        local modified = attrs.modified or 0
         return {
-            ctime = math.floor((attrs.created or attrs.modified or 0) / 1000),
-            ctime_nsec = ((attrs.created or attrs.modified or 0) % 1000) * 1000000,
-            mtime = math.floor((attrs.modified or 0) / 1000),
-            mtime_nsec = ((attrs.modified or 0) % 1000) * 1000000,
+            ctime = math.floor(created / 1000),
+            ctime_nsec = (created % 1000) * 1000000,
+            mtime = math.floor(modified / 1000),
+            mtime_nsec = (modified % 1000) * 1000000,
             dev = attrs.dev or 0,
             ino = attrs.ino or 0,
             uid = attrs.uid or 0,
             gid = attrs.gid or 0,
-            size = attrs.size or #FS.read_file(full),
+            size = attrs.size or entry.size or 0,
         }
     end
-    return { size = 0 }
+    return stored_index_stat(entry)
 end
 
 function Objects.write_index(git_dir, index, repo, requested_version)
@@ -244,7 +373,7 @@ function Objects.write_index(git_dir, index, repo, requested_version)
         local path = row.path
         local entry = row.entry
         local mode = parse_octal(entry.mode or "100644")
-        local stat = read_index_stat(repo, path)
+        local stat = read_index_stat(repo, path, entry)
         local size = entry.size or stat.size or 0
         local flags = math.min(#path, 4095)
         if entry.assume_unchanged then
@@ -300,7 +429,7 @@ function Objects.materialize_tree(git_dir, root, tree_oid, prefix, index, progre
                 error(entry.oid .. " is not a blob")
             end
             FS.write_file(dest, obj_content)
-            index[rel] = { mode = entry.mode, oid = entry.oid, size = #obj_content }
+            index[rel] = { mode = entry.mode, oid = entry.oid, size = #obj_content, _refresh_stat = true }
         end
         Progress.maybe(progress or Objects)
     end
@@ -373,12 +502,25 @@ end
 
 function Objects.checkout_conflicts(repo, oid)
     local git_dir = Objects.repo_git_dir(repo)
+    local WorktreeState = loadModule("lib.worktree_state")
     local current_index = Objects.read_index(git_dir)
     local current_oid = Refs.head_oid(git_dir)
     local head_index = current_oid and current_oid ~= "" and Objects.commit_index(git_dir, current_oid) or {}
     local target_index = Objects.commit_index(git_dir, oid)
     local local_changes = {}
     local untracked = {}
+    local index_modified = WorktreeState.index_modified(git_dir)
+
+    local function changed_from_index(path, entry)
+        local state = WorktreeState.state(repo, path, entry, index_modified)
+        if state == "deleted" or state == "modified" then
+            return true
+        end
+        if state == "check" then
+            return WorktreeState.oid(repo, path) ~= entry.oid
+        end
+        return false
+    end
 
     local staged_paths = {}
     for path in pairs(current_index) do
@@ -394,14 +536,8 @@ function Objects.checkout_conflicts(repo, oid)
     end
 
     for path, entry in pairs(current_index) do
-        local full = FS.path_join(repo, path)
-        if not FS.exists(full) or FS.isDir(full) then
+        if changed_from_index(path, entry) then
             local_changes[#local_changes + 1] = path
-        else
-            local oid_now = Objects.object_oid("blob", FS.read_file(full))
-            if oid_now ~= entry.oid then
-                local_changes[#local_changes + 1] = path
-            end
         end
     end
 

@@ -290,6 +290,29 @@ local branch_config_get = Scope.branch_config_get
         }
     end
 
+    local function remote_tracking_ref(remote_name, dst)
+        local branch = dst:match("^refs/heads/(.+)$")
+        if not branch or remote_name:match("^https?://") then
+            return nil
+        end
+        return "refs/remotes/" .. remote_name .. "/" .. branch
+    end
+
+    local function update_remote_tracking_ref(git_dir, spec, oid)
+        local ref = remote_tracking_ref(spec.remote_name, spec.dst)
+        if not ref then
+            return
+        end
+        local path = FS.path_join(git_dir, ref)
+        if oid == zero_oid() then
+            if FS.exists(path) then
+                FS.delete(path)
+            end
+        else
+            FS.write_file(path, oid .. "\n")
+        end
+    end
+
     function Repo.push(args, cwd, opts)
         local _, git_dir = find_repo(cwd)
         local spec = resolve_push_args(args, git_dir)
@@ -320,6 +343,7 @@ local branch_config_get = Scope.branch_config_get
         local refs = Protocol.parse_info_refs(info)
         local old_oid = refs[spec.dst] or zero_oid()
         if old_oid == new_oid then
+            update_remote_tracking_ref(git_dir, spec, new_oid)
             if not opts.quiet then
                 print("Everything up-to-date")
             end
@@ -357,6 +381,7 @@ local branch_config_get = Scope.branch_config_get
             branch_config_set(git_dir, spec.branch, "remote", spec.remote_name)
             branch_config_set(git_dir, spec.branch, "merge", spec.dst)
         end
+        update_remote_tracking_ref(git_dir, spec, new_oid)
         if not opts.quiet then
             print("To " .. clean_url)
             local branch = spec.dst:match("^refs/heads/(.+)$") or spec.dst

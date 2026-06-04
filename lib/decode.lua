@@ -378,4 +378,78 @@ function Decode.read_object(data, entries, oid, progress)
     return resolve(target)
 end
 
+local function parse_pack_entry_header(data, offset)
+    local pos = offset
+    local c = Util.byte(data, pos)
+    pos = pos + 1
+    local obj_type = band(rshift(c, 4), 7)
+    local size = band(c, 15)
+    local shift = 4
+    while band(c, 0x80) ~= 0 do
+        c = Util.byte(data, pos)
+        pos = pos + 1
+        size = size + lshift(band(c, 0x7f), shift)
+        shift = shift + 7
+    end
+
+    local base_offset
+    local base_oid
+    if obj_type == 6 then
+        local b = Util.byte(data, pos)
+        pos = pos + 1
+        base_offset = band(b, 0x7f)
+        while band(b, 0x80) ~= 0 do
+            b = Util.byte(data, pos)
+            pos = pos + 1
+            base_offset = lshift(base_offset + 1, 7) + band(b, 0x7f)
+        end
+        base_offset = offset - base_offset
+    elseif obj_type == 7 then
+        base_oid = Util.bin_to_hex(data:sub(pos, pos + 19))
+        pos = pos + 20
+    end
+
+    return {
+        offset = offset,
+        pack_type = obj_type,
+        size = size,
+        compressed_pos = pos,
+        base_offset = base_offset,
+        base_oid = base_oid,
+    }
+end
+
+function Decode.read_object_at(data, offset, oid, oid_to_offset, progress)
+    local cache = {}
+    local resolve
+    resolve = function(entry_offset)
+        local entry = cache[entry_offset]
+        if entry and entry.kind then
+            return entry.kind, entry.content
+        end
+        entry = entry or parse_pack_entry_header(data, entry_offset)
+        cache[entry_offset] = entry
+        local content = Zlib.inflate(data, entry.compressed_pos)
+        if entry.pack_type >= 1 and entry.pack_type <= 4 then
+            entry.kind = type_names[entry.pack_type]
+        else
+            local base_offset = entry.base_offset or (oid_to_offset and oid_to_offset[entry.base_oid])
+            if not base_offset then
+                error("thin pack references missing base")
+            end
+            local base_kind, base_content = resolve(base_offset)
+            entry.kind = base_kind
+            content = apply_delta(base_content, content, progress)
+        end
+        entry.content = content
+        return entry.kind, entry.content
+    end
+
+    local kind, content = resolve(offset)
+    if oid and object_oid(kind, content) ~= oid then
+        error("packed object checksum mismatch " .. oid)
+    end
+    return kind, content
+end
+
 return Decode

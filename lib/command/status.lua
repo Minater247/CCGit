@@ -1,11 +1,11 @@
 local Args = loadModule("lib.args")
 local Color = loadModule("lib.color")
-local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
 local Refs = loadModule("lib.refs")
 local Tree = loadModule("lib.tree")
 local Worktree = loadModule("lib.worktree")
+local WorktreeState = loadModule("lib.worktree_state")
 
 local Status = {}
 
@@ -63,7 +63,7 @@ local function tracked_under(index, rel)
     return false
 end
 
-local function normal_untracked(paths, index, head_index)
+local function normal_untracked(paths, index, git_dir, tree_oid)
     local out = {}
     local seen = {}
     for _, path in ipairs(paths) do
@@ -71,7 +71,7 @@ local function normal_untracked(paths, index, head_index)
         local current = ""
         for part in path:gmatch("[^/]+") do
             current = current == "" and part or (current .. "/" .. part)
-            if current ~= path and not tracked_under(index, current) and not tracked_under(head_index, current) then
+            if current ~= path and not tracked_under(index, current) and not Tree.has_path_under(git_dir, tree_oid, current) then
                 collapsed = current .. "/"
                 break
             end
@@ -85,38 +85,46 @@ local function normal_untracked(paths, index, head_index)
     return out
 end
 
+local function head_tree(git_dir, head)
+    local kind, content = Objects.read_loose(git_dir, head)
+    if kind ~= "commit" then
+        error(head .. " is not a commit")
+    end
+    return Objects.parse_commit(content).tree
+end
+
+local function status_tree_oid(git_dir, head)
+    if not head or head == "" then
+        return nil
+    end
+    return head_tree(git_dir, head)
+end
+
 function Status.run(cwd, args)
     local repo, git_dir = Path.require_repo(cwd)
     local opts = parse_status_args(args or {})
     local use_color = Color.enabled(git_dir, "status")
     local index = Objects.read_index(git_dir)
+    local index_modified = WorktreeState.index_modified(git_dir)
     local head = Refs.head_oid(git_dir)
     local has_commits = head ~= nil and head ~= ""
-    local head_index = has_commits and Tree.commit_index(git_dir, head) or {}
+    local tree_oid = status_tree_oid(git_dir, head)
+    local staged = Tree.diff_index_to_tree(git_dir, index, tree_oid)
     local files = {}
     Worktree.list_files(repo, "", files, nil, { git_dir = git_dir, index = index })
-    local staged, unstaged, seen, untracked = {}, {}, {}, {}
-    for p, e in pairs(index) do
-        local head_entry = head_index[p]
-        if not head_entry then
-            staged[p] = "A"
-        elseif head_entry.oid ~= e.oid or head_entry.mode ~= e.mode then
-            staged[p] = "M"
-        end
-    end
-    for p in pairs(head_index) do
-        if not index[p] then
-            staged[p] = "D"
-        end
-    end
+    local unstaged, seen, untracked = {}, {}, {}
     for _, p in ipairs(files) do
         seen[p] = true
         local e = index[p]
-        local oid = Objects.object_oid("blob", FS.read_file(FS.path_join(repo, p)))
         if not e then
             untracked[#untracked + 1] = p
-        elseif e.oid ~= oid then
-            unstaged[p] = "M"
+        else
+            local state = WorktreeState.state(repo, p, e, index_modified)
+            if state == "modified" then
+                unstaged[p] = "M"
+            elseif state == "check" and e.oid ~= WorktreeState.oid(repo, p) then
+                unstaged[p] = "M"
+            end
         end
     end
     for p in pairs(index) do
@@ -129,7 +137,7 @@ function Status.run(cwd, args)
     if opts.untracked == "no" then
         untracked = {}
     elseif opts.untracked == "normal" then
-        untracked = normal_untracked(untracked, index, head_index)
+        untracked = normal_untracked(untracked, index, git_dir, tree_oid)
     end
 
     if opts.short then
