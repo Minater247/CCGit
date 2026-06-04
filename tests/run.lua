@@ -19,6 +19,25 @@ shell = shell or {
     end,
 }
 
+colors = colors or {
+    white = 1,
+    orange = 2,
+    magenta = 4,
+    lightBlue = 8,
+    yellow = 16,
+    lime = 32,
+    pink = 64,
+    gray = 128,
+    lightGray = 256,
+    cyan = 512,
+    purple = 1024,
+    blue = 2048,
+    brown = 4096,
+    green = 8192,
+    red = 16384,
+    black = 32768,
+}
+
 term = term or {
     getSize = function()
         return 80, 24
@@ -29,6 +48,13 @@ term = term or {
     setCursorPos = function() end,
     clearLine = function() end,
     write = function() end,
+    getTextColor = function()
+        return colors.white
+    end,
+    setTextColor = function() end,
+    isColor = function()
+        return true
+    end,
 }
 
 os.epoch = os.epoch or function()
@@ -54,9 +80,13 @@ local I = _GIT
 
 local passed, failed = 0, 0
 
+local function repr(value)
+    return string.format("%q", tostring(value))
+end
+
 local function eq(label, got, want)
     if got ~= want then
-        error(label .. ": expected " .. tostring(want) .. ", got " .. tostring(got), 2)
+        error(label .. ": expected " .. repr(want) .. ", got " .. repr(got), 2)
     end
 end
 
@@ -74,7 +104,7 @@ local function capture_print(fn)
         for i = 1, select("#", ...) do
             row[#row + 1] = tostring(select(i, ...))
         end
-        lines[#lines + 1] = table.concat(row, " ")
+        lines[#lines + 1] = table.concat(row, "\t")
     end
     local ok, result_or_err = pcall(fn)
     print = old_print
@@ -82,6 +112,41 @@ local function capture_print(fn)
         error(result_or_err, 0)
     end
     return table.concat(lines, "\n"), lines, result_or_err
+end
+
+local function capture_term_colors(fn, is_color)
+    local calls = {}
+    local current = colors.white
+    local old_get_text_color = term.getTextColor
+    local old_set_text_color = term.setTextColor
+    local old_is_color = term.isColor
+    term.getTextColor = function()
+        return current
+    end
+    term.setTextColor = function(color)
+        calls[#calls + 1] = color
+        current = color
+    end
+    term.isColor = function()
+        return is_color ~= false
+    end
+    local ok, err = pcall(fn)
+    term.getTextColor = old_get_text_color
+    term.setTextColor = old_set_text_color
+    term.isColor = old_is_color
+    if not ok then
+        error(err, 0)
+    end
+    return calls
+end
+
+local function saw_color(calls, color)
+    for _, call in ipairs(calls) do
+        if call == color then
+            return true
+        end
+    end
+    return false
 end
 
 local function expect_error(label, fn, needle)
@@ -110,6 +175,27 @@ local function test(name, fn)
         io.stderr:write(tostring(err) .. "\n")
     end
 end
+
+test("test capture preserves print argument tabs and embedded whitespace", function()
+    local out = capture_print(function()
+        print("left", "right")
+        print("\tindented")
+    end)
+    eq("captured print whitespace", out, "left\tright\n\tindented")
+end)
+
+test("ccgit tab expansion uses current terminal cursor column", function()
+    local Color = I.loadModule("lib.color")
+    local old_get_cursor_pos = term.getCursorPos
+    term.getCursorPos = function()
+        return 5, 1
+    end
+    local out = capture_print(function()
+        Color.print(false, "help", "\tmodified:")
+    end)
+    term.getCursorPos = old_get_cursor_pos
+    eq("tab from column five", out, "    modified:")
+end)
 
 local function tmpdir(name)
     local root = "/private/tmp/ccgit-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
@@ -198,7 +284,7 @@ local function capture_io(input, fn)
         for i = 1, select("#", ...) do
             row[#row + 1] = tostring(select(i, ...))
         end
-        out[#out + 1] = table.concat(row, " ") .. "\n"
+        out[#out + 1] = table.concat(row, "\t") .. "\n"
     end
     local ok, result_or_err = pcall(fn)
     io.read = old_read
@@ -220,7 +306,7 @@ local function capture_cli(argv)
         for i = 1, select("#", ...) do
             row[#row + 1] = tostring(select(i, ...))
         end
-        stdout[#stdout + 1] = table.concat(row, " ") .. "\n"
+        stdout[#stdout + 1] = table.concat(row, "\t") .. "\n"
     end
     io.stderr = {
         write = function(_, data)
@@ -294,6 +380,34 @@ local function assert_native_parity(label, repo, native_repo, command, cc_fn)
     local native = run_native_command("git -C " .. shell_quote(native_repo) .. " " .. command)
     eq(label .. " git exit", native.code, 0)
     eq(label, capture_ccgit_command(cc_fn), native.stdout)
+end
+
+local function expand_tabs(text, width)
+    local out = {}
+    local col = 0
+    width = width or 8
+    for i = 1, #text do
+        local ch = text:sub(i, i)
+        if ch == "\t" then
+            local n = width - (col % width)
+            out[#out + 1] = string.rep(" ", n)
+            col = col + n
+        else
+            out[#out + 1] = ch
+            if ch == "\n" or ch == "\r" then
+                col = 0
+            else
+                col = col + 1
+            end
+        end
+    end
+    return table.concat(out)
+end
+
+local function assert_native_display_parity(label, repo, native_repo, command, cc_fn)
+    local native = run_native_command("git -C " .. shell_quote(native_repo) .. " " .. command)
+    eq(label .. " git exit", native.code, 0)
+    eq(label, capture_ccgit_command(cc_fn), expand_tabs(native.stdout))
 end
 
 local function normalize_commit_summary(output)
@@ -396,6 +510,33 @@ local function make_fixture_pack()
         .. encode_pack_entry(1, commit)
         .. encode_pack_entry(2, tree)
         .. encode_pack_entry(3, blob)
+    body = body .. CCGit.sha1_binary(body)
+    return body, commit_oid
+end
+
+local function make_commit_pack(parent_oid, files, message)
+    local tree_parts = {}
+    local body_parts = {}
+    for _, file in ipairs(files) do
+        local blob_oid = I.object_oid("blob", file.content)
+        tree_parts[#tree_parts + 1] = "100644 " .. file.path .. "\0" .. I.hex_to_bin(blob_oid)
+        body_parts[#body_parts + 1] = encode_pack_entry(3, file.content)
+    end
+    local tree = table.concat(tree_parts)
+    local tree_oid = I.object_oid("tree", tree)
+    local commit = table.concat({
+        "tree " .. tree_oid .. "\n",
+        "parent " .. parent_oid .. "\n",
+        "author Test <test@example.invalid> 2 +0000\n",
+        "committer Test <test@example.invalid> 2 +0000\n",
+        "\n",
+        message .. "\n",
+    })
+    local commit_oid = I.object_oid("commit", commit)
+    local body = "PACK" .. be32(2) .. be32(2 + #files)
+        .. encode_pack_entry(1, commit)
+        .. encode_pack_entry(2, tree)
+        .. table.concat(body_parts)
     body = body .. CCGit.sha1_binary(body)
     return body, commit_oid
 end
@@ -598,7 +739,7 @@ test("clone reports progress", function()
         for i = 1, select("#", ...) do
             row[#row + 1] = tostring(select(i, ...))
         end
-        lines[#lines + 1] = table.concat(row, " ")
+        lines[#lines + 1] = table.concat(row, "\t")
     end
     local ok, err = pcall(function()
         CCGit.clone("https://example.invalid/repo.git", dest, { transport = transport })
@@ -837,6 +978,99 @@ test("fetch and pull use stored credentials for private upload-pack", function()
     eq("private pull post auth", post_headers[2].Authorization, "Basic YWxpY2U6dG9rZW4=")
 
     _G.CCGIT_CREDENTIAL_STORE = old_store
+end)
+
+test("pull refuses to overwrite local changes", function()
+    local pack, head = make_fixture_pack()
+    local updated_pack, updated_head = make_commit_pack(head, {
+        { path = "README.md", content = "remote update\n" },
+    }, "remote update")
+    local root = tmpdir("pull-local-changes")
+    local repo = root .. "/repo"
+    local advertised_head = head
+    local advertised_pack = pack
+    local transport = {
+        get = function()
+            return smart_info_refs(advertised_head)
+        end,
+        post = function()
+            return smart_pack_response(advertised_pack)
+        end,
+    }
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    CCGit.remote({ "add", "origin", "https://example.invalid/repo.git" }, repo)
+    capture_print(function()
+        CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+    end)
+
+    I.FS.write_file(repo .. "/README.md", "local edit\n")
+    advertised_head = updated_head
+    advertised_pack = updated_pack
+    expect_error("pull dirty tracked", function()
+        CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+    end, "Your local changes to the following files would be overwritten by checkout")
+    eq("dirty tracked file preserved", I.FS.read_file(repo .. "/README.md"), "local edit\n")
+    eq("dirty tracked branch unchanged", I.FS.read_file(repo .. "/.git/refs/heads/main"), head .. "\n")
+end)
+
+test("pull refuses to overwrite untracked files", function()
+    local pack, head = make_fixture_pack()
+    local updated_pack, updated_head = make_commit_pack(head, {
+        { path = "README.md", content = "hello from clone\n" },
+        { path = "new.txt", content = "remote new\n" },
+    }, "remote adds file")
+    local root = tmpdir("pull-untracked")
+    local repo = root .. "/repo"
+    local advertised_head = head
+    local advertised_pack = pack
+    local transport = {
+        get = function()
+            return smart_info_refs(advertised_head)
+        end,
+        post = function()
+            return smart_pack_response(advertised_pack)
+        end,
+    }
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    CCGit.remote({ "add", "origin", "https://example.invalid/repo.git" }, repo)
+    capture_print(function()
+        CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+    end)
+
+    I.FS.write_file(repo .. "/new.txt", "local untracked\n")
+    advertised_head = updated_head
+    advertised_pack = updated_pack
+    expect_error("pull untracked", function()
+        CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+    end, "untracked working tree files would be overwritten by checkout")
+    eq("untracked file preserved", I.FS.read_file(repo .. "/new.txt"), "local untracked\n")
+    eq("untracked branch unchanged", I.FS.read_file(repo .. "/.git/refs/heads/main"), head .. "\n")
+end)
+
+test("checkout refuses to overwrite local changes before moving HEAD", function()
+    local repo = tmpdir("checkout-local-changes")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "one\n")
+    CCGit.add({ "file.txt" }, repo)
+    local first = CCGit.commit("first", { cwd = repo })
+    CCGit.branch({ "side" }, repo)
+    I.FS.write_file(repo .. "/file.txt", "two\n")
+    CCGit.add({ "file.txt" }, repo)
+    local second = CCGit.commit("second", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "local edit\n")
+
+    expect_error("checkout dirty tracked", function()
+        CCGit.checkout("side", { cwd = repo })
+    end, "Your local changes to the following files would be overwritten by checkout")
+    eq("checkout dirty file preserved", I.FS.read_file(repo .. "/file.txt"), "local edit\n")
+    eq("checkout head unchanged", I.FS.read_file(repo .. "/.git/refs/heads/main"), second .. "\n")
+    eq("checkout side unchanged", I.FS.read_file(repo .. "/.git/refs/heads/side"), first .. "\n")
 end)
 
 test("push sends receive-pack request with credentials and pack", function()
@@ -1475,16 +1709,16 @@ test("status reports clean modified deleted and untracked files", function()
     end)
     local git_default_dirty = run_native_command("git -C " .. shell_quote(git_repo) .. " status")
     eq("git dirty default status exit", git_default_dirty.code, 0)
-    eq("dirty default status", dirty .. "\n", git_default_dirty.stdout)
+    eq("dirty default status", dirty .. "\n", expand_tabs(git_default_dirty.stdout))
     local git_dirty = run_native_command("git -C " .. shell_quote(git_repo) .. " status --untracked-files=all")
     eq("git dirty status exit", git_dirty.code, 0)
-    eq("dirty status", dirty .. "\n", git_dirty.stdout)
+    eq("dirty status", dirty .. "\n", expand_tabs(git_dirty.stdout))
 end)
 
 test("status flag parity matches native git", function()
     local repo, git_repo = make_status_parity_repos("status-flag-parity")
 
-    assert_native_parity("status default", repo, git_repo, "status", function()
+    assert_native_display_parity("status default", repo, git_repo, "status", function()
         CCGit.status(repo)
     end)
     assert_native_parity("status -s", repo, git_repo, "status -s", function()
@@ -1499,13 +1733,13 @@ test("status flag parity matches native git", function()
     assert_native_parity("status --porcelain=v1", repo, git_repo, "status --porcelain=v1", function()
         CCGit.status(repo, { "--porcelain=v1" })
     end)
-    assert_native_parity("status -uno", repo, git_repo, "status -uno", function()
+    assert_native_display_parity("status -uno", repo, git_repo, "status -uno", function()
         CCGit.status(repo, { "-uno" })
     end)
-    assert_native_parity("status --untracked-files=no", repo, git_repo, "status --untracked-files=no", function()
+    assert_native_display_parity("status --untracked-files=no", repo, git_repo, "status --untracked-files=no", function()
         CCGit.status(repo, { "--untracked-files=no" })
     end)
-    assert_native_parity("status --untracked-files=all", repo, git_repo, "status --untracked-files=all", function()
+    assert_native_display_parity("status --untracked-files=all", repo, git_repo, "status --untracked-files=all", function()
         CCGit.status(repo, { "--untracked-files=all" })
     end)
 
@@ -2062,6 +2296,31 @@ test("update-index writes native index entries and flags", function()
     listed = run_native_command("git -C " .. shell_quote(repo) .. " ls-files --stage a.txt")
     eq("native remove exit", listed.code, 0)
     eq("removed path", listed.stdout, "")
+end)
+
+test("read-tree update refuses to overwrite local changes", function()
+    local repo = tmpdir("read-tree-overwrite")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "one\n")
+    CCGit.add({ "." }, repo)
+    local first = CCGit.commit("first", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "two\n")
+    CCGit.add({ "." }, repo)
+    local second = CCGit.commit("second", { cwd = repo })
+
+    I.FS.write_file(repo .. "/file.txt", "local\n")
+    local err = capture_error(function()
+        CCGit.read_tree({ "-u", first }, repo)
+    end)
+    truthy("read-tree overwrite message", err:find("would be overwritten by read%-tree") ~= nil)
+    eq("read-tree preserved dirty file", I.FS.read_file(repo .. "/file.txt"), "local\n")
+    local head_tree = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse HEAD^{tree}")
+    eq("read-tree native head tree exit", head_tree.code, 0)
+    eq("read-tree preserved index", capture_print(function()
+        CCGit.write_tree(repo)
+    end), head_tree.stdout:gsub("\n$", ""))
 end)
 
 test("diff plumbing read-tree checkout-index and mktree match native git", function()
@@ -2899,6 +3158,40 @@ test("merge cherry-pick revert and stash workflows", function()
     eq("stash pop drops ref", I.FS.exists(repo .. "/.git/refs/stash"), false)
 end)
 
+test("merge refuses to overwrite local changes before writing state", function()
+    local repo = tmpdir("merge-overwrite")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "base\n")
+    CCGit.add({ "." }, repo)
+    CCGit.commit("base", { cwd = repo })
+    CCGit.branch({ "side" }, repo)
+    capture_print(function()
+        CCGit.checkout("side", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/file.txt", "side\n")
+    CCGit.add({ "." }, repo)
+    CCGit.commit("side", { cwd = repo })
+    capture_print(function()
+        CCGit.checkout("main", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/main.txt", "main\n")
+    CCGit.add({ "." }, repo)
+    local main = CCGit.commit("main", { cwd = repo })
+
+    I.FS.write_file(repo .. "/file.txt", "local\n")
+    local err = capture_error(function()
+        CCGit.merge({ "side" }, repo)
+    end)
+    truthy("merge overwrite message", err:find("would be overwritten by merge", 1, true) ~= nil)
+    eq("merge preserved dirty file", I.FS.read_file(repo .. "/file.txt"), "local\n")
+    eq("merge did not write merge head", I.FS.exists(repo .. "/.git/MERGE_HEAD"), false)
+    eq("merge preserved head", capture_print(function()
+        CCGit.rev_parse({ "HEAD" }, repo)
+    end), main)
+end)
+
 test("merge reports conflicts with markers", function()
     local repo = tmpdir("merge-conflict")
     capture_print(function()
@@ -3454,6 +3747,142 @@ test("git ansi parity captures forced color output", function()
     truthy("captured status newline", output:find("\n", 1, true) ~= nil)
     truthy("captured modified path", output:find("tracked.txt", 1, true) ~= nil)
     truthy("captured untracked path", output:find("untracked.txt", 1, true) ~= nil)
+end)
+
+test("ccgit color policy uses ComputerCraft text colors", function()
+    local repo = tmpdir("ccgit-colors")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/tracked.txt", "old\n")
+    CCGit.add({ "tracked.txt" }, repo)
+    capture_print(function()
+        CCGit.commit("initial", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/tracked.txt", "new\n")
+    I.FS.write_file(repo .. "/staged.txt", "staged\n")
+    I.FS.write_file(repo .. "/untracked.txt", "untracked\n")
+    CCGit.add({ "staged.txt" }, repo)
+
+    local status_colors = capture_term_colors(function()
+        capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end)
+    truthy("status staged green", saw_color(status_colors, colors.green))
+    truthy("status unstaged red", saw_color(status_colors, colors.red))
+
+    capture_print(function()
+        CCGit.config({ "color.status", "never" }, repo)
+    end)
+    local status_never = capture_term_colors(function()
+        capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end)
+    eq("status color never", #status_never, 0)
+
+    capture_print(function()
+        CCGit.config({ "color.status", "auto" }, repo)
+    end)
+    local status_mono = capture_term_colors(function()
+        capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end, false)
+    eq("status auto on monochrome terminal", #status_mono, 0)
+
+    capture_print(function()
+        CCGit.config({ "color.diff", "never" }, repo)
+    end)
+    local diff_forced = capture_term_colors(function()
+        capture_print(function()
+            CCGit.diff({ "--color=always" }, repo)
+        end)
+    end)
+    truthy("diff forced red", saw_color(diff_forced, colors.red))
+    truthy("diff forced green", saw_color(diff_forced, colors.green))
+    truthy("diff forced cyan", saw_color(diff_forced, colors.cyan))
+
+    capture_print(function()
+        CCGit.config({ "color.diff", "always" }, repo)
+    end)
+    local diff_no_color = capture_term_colors(function()
+        capture_print(function()
+            CCGit.diff({ "--no-color" }, repo)
+        end)
+    end)
+    eq("diff --no-color", #diff_no_color, 0)
+
+    local branch_colors = capture_term_colors(function()
+        capture_print(function()
+            CCGit.branch({ "--color=always" }, repo)
+        end)
+    end)
+    truthy("branch current green", saw_color(branch_colors, colors.green))
+
+    local branch_no_color = capture_term_colors(function()
+        capture_print(function()
+            CCGit.branch({ "--color=never" }, repo)
+        end)
+    end)
+    eq("branch color never", #branch_no_color, 0)
+
+    local log_colors = capture_term_colors(function()
+        capture_print(function()
+            CCGit.log({ "--color=always", "--oneline", "-1" }, repo)
+        end)
+    end)
+    truthy("log commit yellow", saw_color(log_colors, colors.yellow))
+
+    local log_no_color = capture_term_colors(function()
+        capture_print(function()
+            CCGit.log({ "--no-color", "--oneline", "-1" }, repo)
+        end)
+    end)
+    eq("log no color", #log_no_color, 0)
+
+    local grep_colors = capture_term_colors(function()
+        capture_print(function()
+            CCGit.grep({ "--color=always", "new" }, repo)
+        end)
+    end)
+    truthy("grep match red", saw_color(grep_colors, colors.red))
+
+    local grep_no_color = capture_term_colors(function()
+        capture_print(function()
+            CCGit.grep({ "--color=never", "new" }, repo)
+        end)
+    end)
+    eq("grep color never", #grep_no_color, 0)
+end)
+
+test("config get-colorbool treats true as auto", function()
+    local repo = tmpdir("colorbool")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    capture_print(function()
+        CCGit.config({ "color.ui", "true" }, repo)
+    end)
+    eq("color true non-tty", capture_print(function()
+        CCGit.config({ "--get-colorbool", "color.ui", "false" }, repo)
+    end), "false")
+    eq("color true tty", capture_print(function()
+        CCGit.config({ "--get-colorbool", "color.ui", "true" }, repo)
+    end), "true")
+    capture_print(function()
+        CCGit.config({ "color.ui", "always" }, repo)
+    end)
+    eq("color always non-tty", capture_print(function()
+        CCGit.config({ "--get-colorbool", "color.ui", "false" }, repo)
+    end), "true")
+    capture_print(function()
+        CCGit.config({ "color.ui", "never" }, repo)
+    end)
+    eq("color never tty", capture_print(function()
+        CCGit.config({ "--get-colorbool", "color.ui", "true" }, repo)
+    end), "false")
 end)
 
 test("init add commit branch checkout reset", function()

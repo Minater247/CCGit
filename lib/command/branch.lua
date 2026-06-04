@@ -1,4 +1,5 @@
 local ConfigStore = loadModule("lib.config_store")
+local Color = loadModule("lib.color")
 local FS = loadModule("lib.fs")
 local History = loadModule("lib.history")
 local Objects = loadModule("lib.objects")
@@ -109,7 +110,7 @@ function Branch.run(args, cwd)
         format = nil,
         sort = "refname",
         omit_empty = false,
-        color = false,
+        color = nil,
         column = false,
         contains = nil,
         no_contains = nil,
@@ -212,8 +213,12 @@ function Branch.run(args, cwd)
             opts.abbrev = 40
         elseif arg == "--omit-empty" then
             opts.omit_empty = true
-        elseif arg:match("^%-%-color") then
-            opts.color = arg == "--color" or arg == "--color=always"
+        elseif arg == "--color" then
+            opts.color = "always"
+        elseif arg == "--no-color" then
+            opts.color = "never"
+        elseif arg:match("^%-%-color=") then
+            opts.color = arg:match("=(.+)$")
         elseif arg:match("^%-%-column") then
             opts.column = true
         elseif arg == "--no-column" then
@@ -358,6 +363,7 @@ function Branch.run(args, cwd)
         end
         return a.ref < b.ref
     end)
+    local use_color = Color.enabled(git_dir, "branch", opts.color)
     for _, row in ipairs(filtered) do
         local line
         if opts.format then
@@ -368,10 +374,13 @@ function Branch.run(args, cwd)
             line = (row.current and "* " or "  ") .. row.short
         end
         if not (opts.omit_empty and line == "") then
-            if opts.color and row.current then
-                line = "\27[32m" .. line .. "\27[m"
+            if row.current then
+                Color.print(use_color, "branch_current", line)
+            elseif row.remote then
+                Color.print(use_color, "branch_remote", line)
+            else
+                print(line)
             end
-            print(line)
         end
     end
 end

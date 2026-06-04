@@ -1,3 +1,4 @@
+local Color = loadModule("lib.color")
 local Diff = loadModule("lib.command.diff")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
@@ -12,6 +13,7 @@ local function parse_log_args(args)
         limit = 20,
         oneline = false,
         format = nil,
+        color = nil,
     }
     local i = 1
     while i <= #args do
@@ -28,6 +30,12 @@ local function parse_log_args(args)
             opts.limit = tonumber(arg:match("=(%d+)$"))
         elseif arg == "--oneline" then
             opts.oneline = true
+        elseif arg == "--color" then
+            opts.color = "always"
+        elseif arg == "--no-color" then
+            opts.color = "never"
+        elseif arg:match("^%-%-color=") then
+            opts.color = arg:match("=(.+)$")
         elseif arg == "--format" then
             opts.format = args[i + 1]
             i = i + 1
@@ -57,6 +65,7 @@ end
 function Log.run(args, cwd)
     local _, git_dir = Path.require_repo(cwd)
     local opts = parse_log_args(args)
+    local use_color = Color.enabled(git_dir, "log", opts.color)
     local oid = head_or_empty_error(git_dir)
     local shown = 0
     while oid and oid ~= "" and shown < opts.limit do
@@ -67,9 +76,9 @@ function Log.run(args, cwd)
         if opts.format then
             print(format_log_line(opts.format, oid, subject))
         elseif opts.oneline then
-            print(oid:sub(1, 7) .. " " .. subject)
+            Color.print(use_color, "commit", oid:sub(1, 7) .. " " .. subject)
         else
-            print("commit " .. oid)
+            Color.print(use_color, "commit", "commit " .. oid)
             print("    " .. subject)
             print("")
         end
@@ -83,6 +92,7 @@ function Log.whatchanged(args, cwd)
     local _, git_dir = Path.require_repo(cwd)
     local opts = parse_log_args(args)
     opts.oneline = true
+    local use_color = Color.enabled(git_dir, "log", opts.color)
     local oid = head_or_empty_error(git_dir)
     local shown = 0
     while oid and oid ~= "" and shown < opts.limit do
@@ -90,7 +100,7 @@ function Log.whatchanged(args, cwd)
         if kind ~= "commit" then break end
         local commit = Objects.parse_commit(content)
         local subject = commit.message:match("([^\n]+)") or ""
-        print(oid:sub(1, 7) .. " " .. subject)
+        Color.print(use_color, "commit", oid:sub(1, 7) .. " " .. subject)
         local old_index = commit.parents[1] and Tree.commit_index(git_dir, commit.parents[1]) or {}
         local new_index = Tree.to_index(git_dir, commit.tree, "", {})
         local raw_opts = { abbrev = 7 }

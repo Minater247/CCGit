@@ -34,7 +34,7 @@ function Stash.run(args, cwd)
         local message = "WIP on " .. branch .. ": " .. head:sub(1, 7) .. " " .. commit_subject(git_dir, head)
         local oid = Objects.write_commit(git_dir, tree, { head }, message, {})
         FS.write_file(FS.path_join(git_dir, "refs", "stash"), oid .. "\n")
-        Tree.write_index_to_worktree(repo, git_dir, snapshot, head_index)
+        Tree.write_index_to_worktree(repo, git_dir, snapshot, head_index, nil, { operation = "stash" })
         print("Saved working directory and index state " .. message)
         return
     end
@@ -51,7 +51,7 @@ function Stash.run(args, cwd)
             error("No stash entries found.")
         end
         local index = Tree.commit_index(git_dir, oid)
-        Tree.write_index_to_worktree(repo, git_dir, Objects.read_index(git_dir), index)
+        Tree.write_index_to_worktree(repo, git_dir, Objects.read_index(git_dir), index, nil, { operation = "stash" })
         if sub == "pop" then
             FS.delete(FS.path_join(git_dir, "refs", "stash"))
             print("Dropped refs/stash")

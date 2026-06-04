@@ -213,6 +213,8 @@ function Repo.clone(url, dest, opts)
 
     local git_dir = Repo.init_repo(dest)
     write_config(git_dir, clean_url)
+    Objects.write_pack_entries_loose(git_dir, pack, entries, progress)
+    Objects.assert_checkout_safe(dest, selected_oid)
     local branch_name = selected_ref:match("^refs/heads/(.+)$") or "main"
     FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. branch_name .. "\n")
     for ref, oid in pairs(refs) do
@@ -227,8 +229,7 @@ function Repo.clone(url, dest, opts)
     write_ref(git_dir, "refs/heads/" .. branch_name, selected_oid, "clone: from " .. clean_url)
     append_reflog(git_dir, "HEAD", zero_oid(), selected_oid, "clone: from " .. clean_url)
 
-    Objects.write_pack_entries_loose(git_dir, pack, entries, progress)
-    Objects.checkout_commit(dest, selected_oid, progress)
+    Objects.checkout_commit(dest, selected_oid, progress, { prechecked = true })
     return { path = dest, head = selected_oid, branch = branch_name, objects = #entries }
 end
 
@@ -301,8 +302,9 @@ function Repo.pull(args, cwd, opts)
     if not oid then
         error("no remote ref for " .. remote_name .. "/" .. branch)
     end
+    Objects.assert_checkout_safe(repo, oid)
     update_head(git_dir, oid, "pull " .. remote_name .. ": Fast-forward")
-    Objects.checkout_commit(repo, oid)
+    Objects.checkout_commit(repo, oid, nil, { prechecked = true })
     print("Fast-forward")
 end
 

@@ -46,7 +46,7 @@ function ReadTree.run(args, cwd)
     local old_index = Objects.read_index(git_dir)
     local new_index = prefixed_index(Tree.to_index(git_dir, Revision.resolve_tree(git_dir, trees[1]), "", {}), prefix)
     if update_worktree then
-        Tree.write_index_to_worktree(repo, git_dir, old_index, new_index)
+        Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, nil, { operation = "read-tree" })
     else
         Objects.write_index(git_dir, new_index, repo)
     end

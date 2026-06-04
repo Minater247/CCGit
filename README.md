@@ -30,7 +30,7 @@ Big list, so I left it for the end:
 | `add` | `-A`, `--all` |  | `-p`, `--patch`, `-i`, `--interactive`, `--chmod`, `--intent-to-add`, `--sparse`, `--refresh`, `--pathspec-from-file`, `--pathspec-file-nul` not yet implemented |
 | `apply` | `--check`, `--cached`, `--index`, `-R`, `--reverse` |  | `--3way`, `--reject`, `--whitespace`, `--include`, `--exclude`, `--recount`, `--binary`, `--unsafe-paths`, `-p`, `--directory` not yet implemented |
 | `archive` | `-o`, `--output`, `--output=<file>` |  | `--format`, `--prefix`, `--worktree-attributes`, `--remote`, `--exec`, `--add-file`, `--add-virtual-file`, path filtering, compression formats not yet implemented |
-| `branch` | `--show-current`, `-a`, `--all`, `-r`, `--remotes`, `-v`, `-vv`, `--verbose`, `-q`, `--quiet`, `-f`, `--force`, `-l`, `--list`, `-i`, `--ignore-case`, `-d`, `--delete`, `-D`, `-m`, `--move`, `-M`, `-c`, `--copy`, `-C`, `-t`, `--track`, `-u`, `--set-upstream-to`, `--set-upstream-to=<upstream>`, `--unset-upstream`, `--contains`, `--contains=<commit>`, `--no-contains`, `--no-contains=<commit>`, `--merged`, `--merged=<commit>`, `--no-merged`, `--no-merged=<commit>`, `--points-at`, `--points-at=<object>`, `--format`, `--format=<format>`, `--sort`, `--sort=<key>`, `--abbrev`, `--abbrev=<n>`, `--no-abbrev`, `--omit-empty`, `--color`, `--color=<when>`, `--column`, `--column=<opts>`, `--no-column`, `--create-reflog`, `--no-create-reflog`, `--recurse-submodules`, `--no-recurse-submodules`, `--edit-description`, `--no-edit-description` |  | submodule recursion, branch descriptions, full display parity, full filtering parity, full sort parity not yet implemented |
+| `branch` | `--show-current`, `-a`, `--all`, `-r`, `--remotes`, `-v`, `-vv`, `--verbose`, `-q`, `--quiet`, `-f`, `--force`, `-l`, `--list`, `-i`, `--ignore-case`, `-d`, `--delete`, `-D`, `-m`, `--move`, `-M`, `-c`, `--copy`, `-C`, `-t`, `--track`, `-u`, `--set-upstream-to`, `--set-upstream-to=<upstream>`, `--unset-upstream`, `--contains`, `--contains=<commit>`, `--no-contains`, `--no-contains=<commit>`, `--merged`, `--merged=<commit>`, `--no-merged`, `--no-merged=<commit>`, `--points-at`, `--points-at=<object>`, `--format`, `--format=<format>`, `--sort`, `--sort=<key>`, `--abbrev`, `--abbrev=<n>`, `--no-abbrev`, `--omit-empty`, `--color`, `--color=<when>`, `--no-color`, `--column`, `--column=<opts>`, `--no-column`, `--create-reflog`, `--no-create-reflog`, `--recurse-submodules`, `--no-recurse-submodules`, `--edit-description`, `--no-edit-description` |  | submodule recursion, branch descriptions, full display parity, full filtering parity, full sort parity not yet implemented |
 | `cat-file` | `-t`, `-s`, `-p` |  | `--batch`, `--batch-check`, `--batch-command`, `--filters`, `--textconv`, `--path`, `--allow-unknown-type`, `--buffer`, `--unordered`, object-format options not yet implemented |
 | `check-attr` | `-a`, `--all`, `--stdin`, `-z`, `--cached`, `--` |  | attribute macros, attribute source parity, full pathspec behavior not yet implemented |
 | `check-ignore` | `-v`, `--verbose`, `-n`, `--non-matching`, `--no-index`, `--stdin`, `-z`, `-q`, `--quiet` |  | full pathspec behavior, full exclude precedence parity not yet implemented |
@@ -49,7 +49,7 @@ Big list, so I left it for the end:
 | `count-objects` |  |  | `-v`, `--verbose`, `-H`, `--human-readable` not yet implemented |
 | `credential` |  |  | external credential helpers not yet implemented |
 | `describe` | `--always` |  | `--abbrev`, `--all`, `--tags`, `--dirty`, `--broken`, `--contains`, `--candidates`, `--exact-match`, `--long`, `--match`, `--exclude` not yet implemented |
-| `diff` | `--name-only`, `--name-status`, `--stat`, `--full-index`, `--abbrev=<n>`, `--`, `--cached`, `--staged` | External diff tools | rename detection, `--word-diff`, `--color`, `--diff-algorithm`, `--pathspec-from-file`, `--pathspec-file-nul`, binary patches, submodule modes, full formatting flags not yet implemented |
+| `diff` | `--name-only`, `--name-status`, `--stat`, `--full-index`, `--abbrev=<n>`, `--color`, `--color=<when>`, `--no-color`, `--`, `--cached`, `--staged` | External diff tools | rename detection, `--word-diff`, `--diff-algorithm`, `--pathspec-from-file`, `--pathspec-file-nul`, binary patches, submodule modes, full formatting flags not yet implemented |
 | `diff-files` | `--name-only`, `--name-status`, `--no-commit-id`, `--cached`, `--staged`, `-r`, `--raw` |  | `--exit-code`, `--quiet`, full raw/diff formatting flags not yet implemented |
 | `diff-index` | `--name-only`, `--name-status`, `--no-commit-id`, `--cached`, `--staged`, `-r`, `--raw` |  | `--exit-code`, `--quiet`, full raw/diff formatting flags not yet implemented |
 | `diff-tree` | `--name-only`, `--name-status`, `--no-commit-id`, `--cached`, `--staged`, `-r`, `--raw` |  | `--exit-code`, `--quiet`, full raw/diff formatting flags not yet implemented |
@@ -59,13 +59,13 @@ Big list, so I left it for the end:
 | `fsck` |  |  | `--strict`, `--connectivity-only`, `--dangling`, `--no-dangling`, `--lost-found`, `--unreachable`, pack diagnostics, full native flags not yet implemented |
 | `fsck-objects` |  |  | same missing behavior as `fsck` |
 | `get-tar-commit-id` |  |  |  |
-| `grep` |  |  | `-E`, `-G`, `-F`, `-P`, `-n`, `--line-number`, `-C`, `-A`, `-B`, `--cached`, `--untracked`, `--no-index`, `--color`, `-I`, `--text`, pathspec filtering not yet implemented |
+| `grep` | `--color`, `--color=<when>`, `--no-color` |  | `-E`, `-G`, `-F`, `-P`, `-n`, `--line-number`, `-C`, `-A`, `-B`, `--cached`, `--untracked`, `--no-index`, `-I`, `--text`, pathspec filtering not yet implemented |
 | `hash-object` | `-w`, `--stdin`, `-t` |  | `--stdin-paths`, `--path`, `--no-filters`, `--literally`, object-format options not yet implemented |
 | `help` |  |  | per-command help, man pages, formatted help not yet implemented |
 | `init` |  |  | `--bare`, `--shared`, `--separate-git-dir`, `--object-format`, `--initial-branch`, `--template`, `--quiet` not yet implemented |
 | `init-db` |  |  | same missing behavior as `init` |
 | `interpret-trailers` | `--trailer`, `--trailer=<trailer>`, `--if-exists`, `--if-exists=<action>`, `--only-trailers`, `--parse` |  | `--if-missing`, `--where`, `--unfold`, `--no-divider`, `--only-input`, `--trim-empty`, config-driven trailer rules not yet implemented |
-| `log` | `-<n>`, `-n`, `-n<n>`, `--max-count`, `--max-count=<n>`, `--oneline`, `--format`, `--format=<format>` |  | revision walking options, `--graph`, `--decorate`, path limiting, date formats, pretty formats, diff output flags not yet implemented |
+| `log` | `-<n>`, `-n`, `-n<n>`, `--max-count`, `--max-count=<n>`, `--oneline`, `--format`, `--format=<format>`, `--color`, `--color=<when>`, `--no-color` |  | revision walking options, `--graph`, `--decorate`, path limiting, date formats, pretty formats, diff output flags not yet implemented |
 | `ls-files` | `-s`, `--stage` |  | `-d`, `--deleted`, `-m`, `--modified`, `-o`, `--others`, `-i`, `--ignored`, `-u`, `--unmerged`, `-k`, `--killed`, `--debug`, `--eol`, `--format`, pathspec filtering not yet implemented |
 | `ls-remote` |  | SSH remotes | `--heads`, `--tags`, `--refs`, `--symref`, `--sort`, `--exit-code`, `--upload-pack`, `--server-option`, pattern filtering not yet implemented |
 | `ls-tree` | `-r`, `--name-only`, `--name-status` |  | `-l`, `--long`, `--object-only`, `--abbrev`, `--format`, `--full-name`, `--full-tree`, `-d`, pathspec filtering not yet implemented |
@@ -96,7 +96,7 @@ Big list, so I left it for the end:
 | `revert` | `-n`, `--no-commit` |  | `--continue`, `--abort`, `--skip`, `--strategy`, `--strategy-option`, `--cleanup`, `--mainline`, `--signoff`, `--rerere-autoupdate` not yet implemented |
 | `rm` | `--cached` |  | `-f`, `--force`, `-n`, `--dry-run`, `-r`, `--recursive`, `--sparse`, `--ignore-unmatch`, `--pathspec-from-file`, `--pathspec-file-nul` not yet implemented |
 | `shortlog` |  |  | `-n`, `--numbered`, `-s`, `--summary`, `-e`, `--email`, `--group`, `--format`, `--wrap`, revision filtering, path filtering not yet implemented |
-| `show` |  |  | pretty formats, decoration, diff options, path limiting, notes options not yet implemented |
+| `show` | `--color`, `--color=<when>`, `--no-color` |  | pretty formats, decoration, diff options, path limiting, notes options not yet implemented |
 | `show-branch` | `--list` |  | graph comparison, `--merge-base`, `--independent`, `--topics`, reflog selectors not yet implemented |
 | `show-index` | `--object-format`, `--object-format=sha1` |  | non-SHA-1 object formats not yet implemented |
 | `show-ref` |  |  | `--heads`, `--tags`, `--verify`, `--exists`, `--exclude-existing`, `--dereference`, `--hash`, `--abbrev` not yet implemented |
@@ -117,5 +117,5 @@ Big list, so I left it for the end:
 | `verify-pack` | `-v`, `--verbose`, `--no-verbose`, `-s`, `--stat-only`, `--no-stat-only`, `--object-format`, `--object-format=sha1`, `--` |  | non-SHA-1 object formats, full checksum diagnostics, packed delta reporting parity not yet implemented |
 | `verify-tag` |  | GPG signature verification | native output flags not yet implemented |
 | `version` |  |  |  |
-| `whatchanged` | `-<n>`, `-n`, `-n<n>`, `--max-count`, `--max-count=<n>`, `--oneline`, `--format`, `--format=<format>` |  | same missing behavior as `log`; raw changed path parity not yet implemented |
+| `whatchanged` | `-<n>`, `-n`, `-n<n>`, `--max-count`, `--max-count=<n>`, `--oneline`, `--format`, `--format=<format>`, `--color`, `--color=<when>`, `--no-color` |  | same missing behavior as `log`; raw changed path parity not yet implemented |
 | `write-tree` |  |  | `--prefix`, `--missing-ok`, full validation parity not yet implemented |

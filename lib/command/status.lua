@@ -1,4 +1,5 @@
 local Args = loadModule("lib.args")
+local Color = loadModule("lib.color")
 local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
@@ -87,6 +88,7 @@ end
 function Status.run(cwd, args)
     local repo, git_dir = Path.require_repo(cwd)
     local opts = parse_status_args(args or {})
+    local use_color = Color.enabled(git_dir, "status")
     local index = Objects.read_index(git_dir)
     local head = Refs.head_oid(git_dir)
     local has_commits = head ~= nil and head ~= ""
@@ -135,10 +137,10 @@ function Status.run(cwd, args)
         for p in pairs(staged) do paths[p] = true end
         for p in pairs(unstaged) do paths[p] = true end
         for _, p in ipairs(sorted_keys(paths)) do
-            print((staged[p] or " ") .. (unstaged[p] or " ") .. " " .. p)
+            Color.print(use_color, unstaged[p] and "unstaged" or "staged", (staged[p] or " ") .. (unstaged[p] or " ") .. " " .. p)
         end
         for _, p in ipairs(untracked) do
-            print("?? " .. p)
+            Color.print(use_color, "untracked", "?? " .. p)
         end
         return
     end
@@ -168,10 +170,10 @@ function Status.run(cwd, args)
         if not has_commits then
             print("")
         end
-        print("Changes to be committed:")
-        print("  (use \"git restore --staged <file>...\" to unstage)")
+        Color.print(use_color, "staged", "Changes to be committed:")
+        Color.print(use_color, "help", "  (use \"git restore --staged <file>...\" to unstage)")
         for _, p in ipairs(staged_paths) do
-            print("\t" .. change_label(staged[p]) .. p)
+            Color.print(use_color, "staged", "\t" .. change_label(staged[p]) .. p)
         end
         printed_section = true
     end
@@ -181,19 +183,19 @@ function Status.run(cwd, args)
         elseif printed_section then
             print("")
         end
-        print("Changes not staged for commit:")
+        Color.print(use_color, "unstaged", "Changes not staged for commit:")
         local has_deleted = false
         for _, p in ipairs(unstaged_paths) do
             has_deleted = has_deleted or unstaged[p] == "D"
         end
         if has_deleted then
-            print("  (use \"git add/rm <file>...\" to update what will be committed)")
+            Color.print(use_color, "help", "  (use \"git add/rm <file>...\" to update what will be committed)")
         else
-            print("  (use \"git add <file>...\" to update what will be committed)")
+            Color.print(use_color, "help", "  (use \"git add <file>...\" to update what will be committed)")
         end
-        print("  (use \"git restore <file>...\" to discard changes in working directory)")
+        Color.print(use_color, "help", "  (use \"git restore <file>...\" to discard changes in working directory)")
         for _, p in ipairs(unstaged_paths) do
-            print("\t" .. change_label(unstaged[p]) .. p)
+            Color.print(use_color, "unstaged", "\t" .. change_label(unstaged[p]) .. p)
         end
         printed_section = true
     end
@@ -201,10 +203,10 @@ function Status.run(cwd, args)
         if printed_section or not has_commits then
             print("")
         end
-        print("Untracked files:")
-        print("  (use \"git add <file>...\" to include in what will be committed)")
+        Color.print(use_color, "untracked", "Untracked files:")
+        Color.print(use_color, "help", "  (use \"git add <file>...\" to include in what will be committed)")
         for _, p in ipairs(untracked) do
-            print("\t" .. p)
+            Color.print(use_color, "untracked", "\t" .. p)
         end
         printed_section = true
     end

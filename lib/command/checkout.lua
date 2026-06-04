@@ -29,31 +29,34 @@ function Checkout.run(target, opts)
     if opts.new_branch then
         local start = Revision.resolve(git_dir, target or "HEAD")
         local old = Refs.head_oid(git_dir) or Refs.zero_oid()
+        Objects.assert_checkout_safe(repo, start)
         Refs.write(git_dir, "refs/heads/" .. opts.new_branch, start, "branch: Created from " .. (target or "HEAD"))
         FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. opts.new_branch .. "\n")
         Refs.append_reflog(git_dir, "HEAD", old, start, "checkout: moving to " .. opts.new_branch)
-        Objects.checkout_commit(repo, start)
+        Objects.checkout_commit(repo, start, nil, { prechecked = true })
         print("Switched to a new branch '" .. opts.new_branch .. "'")
         return
     end
     local branch_oid = target and Refs.read(git_dir, "refs/heads/" .. target)
     if branch_oid then
         local old = Refs.head_oid(git_dir) or Refs.zero_oid()
+        Objects.assert_checkout_safe(repo, branch_oid)
         FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. target .. "\n")
         Refs.append_reflog(git_dir, "HEAD", old, branch_oid, "checkout: moving to " .. target)
-        Objects.checkout_commit(repo, branch_oid)
+        Objects.checkout_commit(repo, branch_oid, nil, { prechecked = true })
         print("Switched to branch '" .. target .. "'")
         return
     end
     local remote_branch = unique_remote_tracking_branch(git_dir, target)
     if remote_branch then
         local old = Refs.head_oid(git_dir) or Refs.zero_oid()
+        Objects.assert_checkout_safe(repo, remote_branch.oid)
         Refs.write(git_dir, "refs/heads/" .. target, remote_branch.oid, "branch: Created from " .. remote_branch.remote .. "/" .. remote_branch.name)
         ConfigStore.branch_set(git_dir, target, "remote", remote_branch.remote)
         ConfigStore.branch_set(git_dir, target, "merge", "refs/heads/" .. remote_branch.name)
         FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. target .. "\n")
         Refs.append_reflog(git_dir, "HEAD", old, remote_branch.oid, "checkout: moving to " .. target)
-        Objects.checkout_commit(repo, remote_branch.oid)
+        Objects.checkout_commit(repo, remote_branch.oid, nil, { prechecked = true })
         print("Switched to a new branch '" .. target .. "'")
         print("branch '" .. target .. "' set up to track '" .. remote_branch.remote .. "/" .. remote_branch.name .. "'.")
         return
@@ -66,9 +69,10 @@ function Checkout.run(target, opts)
         error(oid, 0)
     end
     local old = Refs.head_oid(git_dir) or Refs.zero_oid()
+    Objects.assert_checkout_safe(repo, oid)
     FS.write_file(FS.path_join(git_dir, "HEAD"), oid .. "\n")
     Refs.append_reflog(git_dir, "HEAD", old, oid, "checkout: moving to " .. (target or "HEAD"))
-    Objects.checkout_commit(repo, oid)
+    Objects.checkout_commit(repo, oid, nil, { prechecked = true })
     print("HEAD is now at " .. oid:sub(1, 7))
 end
 

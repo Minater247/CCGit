@@ -33,8 +33,9 @@ function Rebase.run(args, cwd)
         error("refusing to rebase unrelated histories")
     end
     if base == head then
+        Objects.assert_checkout_safe(repo, onto)
         Refs.update_head(git_dir, onto, "rebase: fast-forward")
-        Objects.checkout_commit(repo, onto)
+        Objects.checkout_commit(repo, onto, nil, { prechecked = true })
         print("Fast-forwarded " .. (Refs.current_branch(git_dir) or "HEAD") .. " to " .. upstream)
         return
     end
@@ -48,8 +49,9 @@ function Rebase.run(args, cwd)
         end
         oid = Objects.parse_commit(content).parents[1]
     end
+    Objects.assert_checkout_safe(repo, onto)
     Refs.update_head(git_dir, onto, "rebase: checkout " .. upstream)
-    Objects.checkout_commit(repo, onto)
+    Objects.checkout_commit(repo, onto, nil, { prechecked = true })
     for i = #commits, 1, -1 do
         Workflow.apply_commit_delta(repo, git_dir, commits[i], false, false)
     end

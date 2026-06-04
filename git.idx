@@ -2,6 +2,7 @@ git.lua
 lib/
 	args.lua
 	cli.lua
+	color.lua
 	command/
 		add.lua
 		apply.lua

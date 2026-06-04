@@ -33,8 +33,9 @@ function Merge.run(args, cwd)
         return
     end
     if History.is_ancestor(git_dir, head, theirs) then
+        Objects.assert_checkout_safe(repo, theirs)
         Refs.update_head(git_dir, theirs, "merge " .. target .. ": Fast-forward")
-        Objects.checkout_commit(repo, theirs)
+        Objects.checkout_commit(repo, theirs, nil, { prechecked = true })
         print("Fast-forward")
         return
     end
@@ -47,7 +48,7 @@ function Merge.run(args, cwd)
         error("refusing to merge unrelated histories")
     end
     local merged, conflicts = Workflow.apply_three_way(git_dir, Tree.commit_index(git_dir, base), Tree.commit_index(git_dir, head), Tree.commit_index(git_dir, theirs))
-    Tree.write_index_to_worktree(repo, git_dir, Objects.read_index(git_dir), merged)
+    Tree.write_index_to_worktree(repo, git_dir, Objects.read_index(git_dir), merged, nil, { operation = "merge" })
     if #conflicts > 0 then
         FS.write_file(FS.path_join(git_dir, "MERGE_HEAD"), theirs .. "\n")
         print("Automatic merge failed; fix conflicts and then commit the result.")
@@ -62,7 +63,7 @@ function Merge.run(args, cwd)
     local message = "Merge " .. target
     local oid = Objects.write_commit(git_dir, tree, { head, theirs }, message, {})
     Refs.update_head(git_dir, oid, "merge " .. target)
-    Objects.checkout_commit(repo, oid)
+    Objects.checkout_commit(repo, oid, nil, { prechecked = true })
     print("Merge made by the 'ort' strategy.")
 end
 

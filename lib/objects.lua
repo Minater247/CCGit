@@ -5,6 +5,7 @@ local Zlib = loadModule("lib.zlib")
 local Decode = loadModule("lib.decode")
 local Progress = loadModule("lib.progress")
 local ConfigStore = loadModule("lib.config_store")
+local Refs = loadModule("lib.refs")
 
 local Objects = {}
 
@@ -305,11 +306,130 @@ function Objects.materialize_tree(git_dir, root, tree_oid, prefix, index, progre
     end
 end
 
-function Objects.checkout_commit(repo, oid, progress)
+local function tree_to_index(git_dir, tree_oid, prefix, out, progress)
+    out = out or {}
+    local kind, content = Objects.read_loose(git_dir, tree_oid)
+    if kind ~= "tree" then
+        error(tree_oid .. " is not a tree")
+    end
+    for _, entry in ipairs(Objects.parse_tree(content)) do
+        local path = prefix == "" and entry.name or (prefix .. "/" .. entry.name)
+        if entry.mode == "40000" then
+            tree_to_index(git_dir, entry.oid, path, out, progress)
+        else
+            out[path] = { mode = entry.mode, oid = entry.oid }
+        end
+        Progress.maybe(progress or Objects)
+    end
+    return out
+end
+
+function Objects.commit_index(git_dir, oid, progress)
+    local kind, content = Objects.read_loose(git_dir, oid)
+    if kind ~= "commit" then
+        error(oid .. " is not a commit")
+    end
+    return tree_to_index(git_dir, Objects.parse_commit(content).tree, "", {}, progress)
+end
+
+local function same_index_entry(a, b)
+    if not a and not b then
+        return true
+    end
+    if not a or not b then
+        return false
+    end
+    return a.oid == b.oid and a.mode == b.mode
+end
+
+local function sorted_unique(paths)
+    local out = {}
+    local seen = {}
+    for _, path in ipairs(paths) do
+        if not seen[path] then
+            out[#out + 1] = path
+            seen[path] = true
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+local function checkout_abort_message(local_changes, untracked)
+    local parts = {}
+    if #local_changes > 0 then
+        parts[#parts + 1] = "error: Your local changes to the following files would be overwritten by checkout:"
+        parts[#parts + 1] = "\t" .. table.concat(sorted_unique(local_changes), "\n\t")
+        parts[#parts + 1] = "Please commit your changes or stash them before you switch branches."
+    end
+    if #untracked > 0 then
+        parts[#parts + 1] = "error: The following untracked working tree files would be overwritten by checkout:"
+        parts[#parts + 1] = "\t" .. table.concat(sorted_unique(untracked), "\n\t")
+        parts[#parts + 1] = "Please move or remove them before you switch branches."
+    end
+    parts[#parts + 1] = "Aborting"
+    return table.concat(parts, "\n")
+end
+
+function Objects.checkout_conflicts(repo, oid)
+    local git_dir = Objects.repo_git_dir(repo)
+    local current_index = Objects.read_index(git_dir)
+    local current_oid = Refs.head_oid(git_dir)
+    local head_index = current_oid and current_oid ~= "" and Objects.commit_index(git_dir, current_oid) or {}
+    local target_index = Objects.commit_index(git_dir, oid)
+    local local_changes = {}
+    local untracked = {}
+
+    local staged_paths = {}
+    for path in pairs(current_index) do
+        staged_paths[path] = true
+    end
+    for path in pairs(head_index) do
+        staged_paths[path] = true
+    end
+    for path in pairs(staged_paths) do
+        if not same_index_entry(current_index[path], head_index[path]) then
+            local_changes[#local_changes + 1] = path
+        end
+    end
+
+    for path, entry in pairs(current_index) do
+        local full = FS.path_join(repo, path)
+        if not FS.exists(full) or FS.isDir(full) then
+            local_changes[#local_changes + 1] = path
+        else
+            local oid_now = Objects.object_oid("blob", FS.read_file(full))
+            if oid_now ~= entry.oid then
+                local_changes[#local_changes + 1] = path
+            end
+        end
+    end
+
+    for path in pairs(target_index) do
+        if not current_index[path] and FS.exists(FS.path_join(repo, path)) then
+            untracked[#untracked + 1] = path
+        end
+    end
+
+    return sorted_unique(local_changes), sorted_unique(untracked)
+end
+
+function Objects.assert_checkout_safe(repo, oid)
+    local local_changes, untracked = Objects.checkout_conflicts(repo, oid)
+    if #local_changes > 0 or #untracked > 0 then
+        error(checkout_abort_message(local_changes, untracked), 0)
+    end
+end
+
+function Objects.checkout_commit(repo, oid, progress, opts)
+    opts = opts or {}
     local git_dir = Objects.repo_git_dir(repo)
     local kind, content = Objects.read_loose(git_dir, oid)
     if kind ~= "commit" then
         error(oid .. " is not a commit")
+    end
+    if not opts.force and not opts.prechecked then
+        Objects.assert_checkout_safe(repo, oid)
     end
     local old = Objects.read_index(git_dir)
     for p in pairs(old) do

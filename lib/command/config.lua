@@ -337,8 +337,8 @@ local function get_colorbool(git_dir, opts)
     local stdout_is_tty = opts.values[2]
     local value = ConfigStore.get(git_dir, key) or ConfigStore.get(git_dir, "color.ui") or "auto"
     value = tostring(value):lower()
-    local enabled = value == "always" or value == "true" or value == "yes" or value == "on"
-    if value == "auto" then
+    local enabled = value == "always"
+    if value == "auto" or value == "true" or value == "yes" or value == "on" or value == "1" then
         enabled = stdout_is_tty == "true" or stdout_is_tty == "1"
     end
     print(enabled and "true" or "false")

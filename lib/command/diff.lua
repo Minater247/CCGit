@@ -1,3 +1,4 @@
+local Color = loadModule("lib.color")
 local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
@@ -16,6 +17,7 @@ local function parse_diff_args(args)
         stat = false,
         full_index = false,
         abbrev = 7,
+        color = nil,
         paths = {},
     }
     local path_mode = false
@@ -33,10 +35,16 @@ local function parse_diff_args(args)
         elseif arg == "--full-index" then
             opts.full_index = true
             opts.abbrev = 40
+        elseif arg == "--color" then
+            opts.color = "always"
+        elseif arg == "--no-color" then
+            opts.color = "never"
         else
             local abbrev = arg:match("^%-%-abbrev=(%d+)$")
             if abbrev then
                 opts.abbrev = tonumber(abbrev)
+            elseif arg:match("^%-%-color=") then
+                opts.color = arg:match("=(.+)$")
             elseif arg:sub(1, 1) ~= "-" then
                 opts.paths[arg] = true
             end
@@ -57,18 +65,18 @@ local function print_file_diff_with_opts(path, old_content, new_content, opts)
     local new_lines = Text.content_lines(new_content)
     local old_oid = Objects.object_oid("blob", old_content):sub(1, opts.abbrev)
     local new_oid = Objects.object_oid("blob", new_content):sub(1, opts.abbrev)
-    print("diff --git a/" .. path .. " b/" .. path)
-    print("index " .. old_oid .. ".." .. new_oid .. " 100644")
-    print("--- a/" .. path)
-    print("+++ b/" .. path)
+    Color.print(opts.use_color, "diff_meta", "diff --git a/" .. path .. " b/" .. path)
+    Color.print(opts.use_color, "diff_meta", "index " .. old_oid .. ".." .. new_oid .. " 100644")
+    Color.print(opts.use_color, "diff_meta", "--- a/" .. path)
+    Color.print(opts.use_color, "diff_meta", "+++ b/" .. path)
     local old_range = #old_lines == 1 and "1" or ("1," .. tostring(#old_lines))
     local new_range = #new_lines == 1 and "1" or ("1," .. tostring(#new_lines))
-    print(string.format("@@ -%s +%s @@", old_range, new_range))
+    Color.print(opts.use_color, "diff_hunk", string.format("@@ -%s +%s @@", old_range, new_range))
     for _, line in ipairs(old_lines) do
-        print("-" .. line)
+        Color.print(opts.use_color, "diff_removed", "-" .. line)
     end
     for _, line in ipairs(new_lines) do
-        print("+" .. line)
+        Color.print(opts.use_color, "diff_added", "+" .. line)
     end
 end
 
@@ -167,6 +175,7 @@ function Diff.run(args, cwd)
         error("warning: Not a git repository. Use --no-index to compare two paths outside a working tree\nusage: git diff --no-index [<options>] <path> <path>", 0)
     end
     local opts = parse_diff_args(args)
+    opts.use_color = Color.enabled(git_dir, "diff", opts.color)
     local index = Objects.read_index(git_dir)
     local paths = {}
     for p in pairs(index) do

@@ -102,7 +102,7 @@ function Workflow.apply_commit_delta(repo, git_dir, commit_oid, reverse, no_comm
             conflicts[#conflicts + 1] = path
         end
     end
-    Tree.write_index_to_worktree(repo, git_dir, current, result)
+    Tree.write_index_to_worktree(repo, git_dir, current, result, nil, { operation = reverse and "revert" or "cherry-pick" })
     if #conflicts > 0 then
         error("could not apply " .. commit_oid:sub(1, 7))
     end
@@ -113,7 +113,7 @@ function Workflow.apply_commit_delta(repo, git_dir, commit_oid, reverse, no_comm
         local tree = Tree.from_index(git_dir, result, "")
         local oid = Objects.write_commit(git_dir, tree, { head }, message, {})
         Refs.update_head(git_dir, oid, (reverse and "revert: " or "cherry-pick: ") .. message)
-        Objects.checkout_commit(repo, oid)
+        Objects.checkout_commit(repo, oid, nil, { prechecked = true })
         print("[" .. (Refs.current_branch(git_dir) or "detached HEAD") .. " " .. oid:sub(1, 7) .. "] " .. message)
         return oid
     end

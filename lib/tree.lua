@@ -87,7 +87,91 @@ function Tree.index_equals(a, b)
     return true
 end
 
-function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progress)
+local function same_index_entry(a, b)
+    if not a and not b then
+        return true
+    end
+    if not a or not b then
+        return false
+    end
+    return a.oid == b.oid and a.mode == b.mode
+end
+
+local function sorted_unique(paths)
+    local out = {}
+    local seen = {}
+    for _, path in ipairs(paths) do
+        if not seen[path] then
+            out[#out + 1] = path
+            seen[path] = true
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+local function overwrite_abort_message(operation, local_changes, untracked)
+    local parts = {}
+    operation = operation or "operation"
+    if #local_changes > 0 then
+        parts[#parts + 1] = "error: Your local changes to the following files would be overwritten by " .. operation .. ":"
+        parts[#parts + 1] = "\t" .. table.concat(sorted_unique(local_changes), "\n\t")
+        parts[#parts + 1] = "Please commit your changes or stash them before you proceed."
+    end
+    if #untracked > 0 then
+        parts[#parts + 1] = "error: The following untracked working tree files would be overwritten by " .. operation .. ":"
+        parts[#parts + 1] = "\t" .. table.concat(sorted_unique(untracked), "\n\t")
+        parts[#parts + 1] = "Please move or remove them before you proceed."
+    end
+    parts[#parts + 1] = "Aborting"
+    return table.concat(parts, "\n")
+end
+
+function Tree.worktree_write_conflicts(repo, old_index, new_index)
+    local local_changes = {}
+    local untracked = {}
+
+    for path, entry in pairs(old_index) do
+        local full = FS.path_join(repo, path)
+        if not FS.exists(full) or FS.isDir(full) then
+            local_changes[#local_changes + 1] = path
+        else
+            local oid_now = Objects.object_oid("blob", FS.read_file(full))
+            if oid_now ~= entry.oid then
+                local_changes[#local_changes + 1] = path
+            end
+        end
+    end
+
+    for path in pairs(new_index) do
+        if not old_index[path] and FS.exists(FS.path_join(repo, path)) then
+            untracked[#untracked + 1] = path
+        elseif old_index[path] and not same_index_entry(old_index[path], new_index[path]) then
+            local full = FS.path_join(repo, path)
+            if FS.exists(full) and not FS.isDir(full) then
+                local oid_now = Objects.object_oid("blob", FS.read_file(full))
+                if oid_now ~= old_index[path].oid then
+                    local_changes[#local_changes + 1] = path
+                end
+            end
+        end
+    end
+
+    return sorted_unique(local_changes), sorted_unique(untracked)
+end
+
+function Tree.assert_worktree_write_safe(repo, old_index, new_index, operation)
+    local local_changes, untracked = Tree.worktree_write_conflicts(repo, old_index, new_index)
+    if #local_changes > 0 or #untracked > 0 then
+        error(overwrite_abort_message(operation, local_changes, untracked), 0)
+    end
+end
+
+function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progress, opts)
+    opts = opts or {}
+    if not opts.force and not opts.prechecked then
+        Tree.assert_worktree_write_safe(repo, old_index, new_index, opts.operation)
+    end
     for path in pairs(old_index) do
         if not new_index[path] then
             local full = FS.path_join(repo, path)

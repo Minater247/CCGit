@@ -15,7 +15,7 @@ function Reset.run(args, cwd)
     local oid = Revision.resolve(git_dir, rev)
     Refs.update_head(git_dir, oid, "reset: moving to " .. rev)
     if hard then
-        Objects.checkout_commit(repo, oid)
+        Objects.checkout_commit(repo, oid, nil, { force = true })
     end
     print("HEAD is now at " .. oid:sub(1, 7))
 end
