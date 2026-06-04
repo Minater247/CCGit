@@ -40,7 +40,7 @@ local function index_add_file(repo, git_dir, index, rel, opts)
 end
 
 function UpdateIndex.run(args, cwd)
-    cwd = Path.resolve_local(cwd or ".")
+    cwd = Path.resolve_local(cwd)
     local repo, git_dir = Path.require_repo(cwd)
     local opts = {
         add = false,
@@ -62,7 +62,7 @@ function UpdateIndex.run(args, cwd)
         index_version = nil,
     }
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "-q" or arg == "--quiet" then
             opts.verbose = false

@@ -21,7 +21,7 @@ local function write_notes_index(git_dir, ref, index)
 end
 
 function Notes.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local sub = args[1] or "list"
     local notes_ref = "refs/notes/commits"
     if sub == "--ref" then

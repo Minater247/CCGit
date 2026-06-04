@@ -4,10 +4,10 @@ local Refs = loadModule("lib.refs")
 local ForEachRef = {}
 
 function ForEachRef.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local format = "%(objectname) %(refname)"
     local prefixes = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         local fmt = arg:match("^%-%-format=(.+)$")
         if fmt then
             format = fmt

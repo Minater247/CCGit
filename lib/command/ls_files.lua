@@ -4,9 +4,9 @@ local Path = loadModule("lib.path")
 local LsFiles = {}
 
 function LsFiles.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local stage = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-s" or arg == "--stage" then
             stage = true
         end

@@ -5,7 +5,7 @@ local Refs = loadModule("lib.refs")
 local UpdateServerInfo = {}
 
 function UpdateServerInfo.run(_, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local ref_rows = {}
     for _, ref in ipairs(Refs.collect(git_dir)) do
         ref_rows[#ref_rows + 1] = ref.oid .. "\t" .. ref.name

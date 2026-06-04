@@ -17,9 +17,6 @@ local function set_flag(parsed, name, value)
 end
 
 function Args.parse(argv, spec)
-    argv = argv or {}
-    spec = spec or {}
-    spec.options = spec.options or {}
     local parsed = {
         raw = argv,
         flags = {},

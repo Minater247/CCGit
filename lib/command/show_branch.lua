@@ -13,16 +13,16 @@ local function commit_subject(git_dir, oid)
 end
 
 function ShowBranch.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local list = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--list" then
             list = true
         elseif arg:sub(1, 1) == "-" then
             error("unsupported show-branch option: " .. arg)
         end
     end
-    if not list and #(args or {}) == 0 then
+    if not list and #args == 0 then
         list = true
     end
     if list then

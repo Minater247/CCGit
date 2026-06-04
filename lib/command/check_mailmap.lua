@@ -45,20 +45,20 @@ local function read_mailmap_file(path, maps)
 end
 
 function CheckMailmap.run(args, cwd)
-    local repo = Path.require_repo(cwd or ".")
+    local repo = Path.require_repo(cwd)
     local stdin = false
     local contacts = {}
     local map_files = { FS.path_join(repo, ".mailmap") }
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "--stdin" then
             stdin = true
         elseif arg == "--mailmap-file" then
-            map_files[#map_files + 1] = Path.resolve_from(cwd or repo, args[i + 1])
+            map_files[#map_files + 1] = Path.resolve_from(cwd, args[i + 1])
             i = i + 1
         elseif arg:match("^%-%-mailmap%-file=") then
-            map_files[#map_files + 1] = Path.resolve_from(cwd or repo, arg:match("=(.+)$"))
+            map_files[#map_files + 1] = Path.resolve_from(cwd, arg:match("=(.+)$"))
         elseif arg == "--mailmap-blob" or arg:match("^%-%-mailmap%-blob=") then
             error("unsupported check-mailmap option: " .. arg)
         elseif arg:sub(1, 1) ~= "-" then

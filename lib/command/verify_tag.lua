@@ -5,9 +5,9 @@ local Revision = loadModule("lib.revision")
 local VerifyTag = {}
 
 function VerifyTag.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local tags = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg:sub(1, 1) == "-" then
             error("unsupported verify-tag option: " .. arg)
         else

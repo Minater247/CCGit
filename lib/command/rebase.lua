@@ -8,12 +8,12 @@ local Workflow = loadModule("lib.workflow")
 local Rebase = {}
 
 function Rebase.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     if args[1] == "--abort" then
         error("no rebase in progress")
     end
     local upstream
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg:sub(1, 1) ~= "-" then
             upstream = arg
             break

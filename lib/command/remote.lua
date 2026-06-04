@@ -6,7 +6,7 @@ local Util = loadModule("lib.util")
 local Remote = {}
 
 function Remote.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     if args[1] == "add" then
         if not args[2] or not args[3] then
             error("usage: git remote add <name> <url>")

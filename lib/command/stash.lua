@@ -16,7 +16,7 @@ local function commit_subject(git_dir, oid)
 end
 
 function Stash.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local sub = args[1]
     if not sub or sub == "push" or sub == "save" then
         local head = Refs.head_oid(git_dir)
@@ -32,7 +32,7 @@ function Stash.run(args, cwd)
         local tree = Tree.from_index(git_dir, snapshot, "")
         local branch = Refs.current_branch(git_dir) or "detached"
         local message = "WIP on " .. branch .. ": " .. head:sub(1, 7) .. " " .. commit_subject(git_dir, head)
-        local oid = Objects.write_commit(git_dir, tree, { head }, message)
+        local oid = Objects.write_commit(git_dir, tree, { head }, message, {})
         FS.write_file(FS.path_join(git_dir, "refs", "stash"), oid .. "\n")
         Tree.write_index_to_worktree(repo, git_dir, snapshot, head_index)
         print("Saved working directory and index state " .. message)

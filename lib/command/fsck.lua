@@ -5,7 +5,7 @@ local Refs = loadModule("lib.refs")
 local Fsck = {}
 
 function Fsck.run(cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local seen = {}
     local function check_object(oid)
         if not oid or oid == "" or seen[oid] then

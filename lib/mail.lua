@@ -77,7 +77,7 @@ local resolve_from = Scope.resolve_from
         local mboxrd = false
         local inputs = {}
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "--" then
                 for j = i + 1, #args do
@@ -115,7 +115,7 @@ local resolve_from = Scope.resolve_from
         if not out_dir then
             error("usage: git mailsplit -o<directory> [(<mbox>|<Maildir>)...]")
         end
-        local resolved_out = resolve_from(cwd or ".", out_dir)
+        local resolved_out = resolve_from(cwd, out_dir)
         FS.ensure_dir(resolved_out)
         local messages = {}
         if #inputs == 0 then
@@ -125,7 +125,7 @@ local resolve_from = Scope.resolve_from
             end
         else
             for _, input in ipairs(inputs) do
-                local path = resolve_from(cwd or ".", input)
+                local path = resolve_from(cwd, input)
                 local batch
                 if FS.isDir(path) then
                     batch = mailsplit_maildir(path, keep_cr)
@@ -243,7 +243,7 @@ local resolve_from = Scope.resolve_from
         local scissors = false
         local paths = {}
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "-k" then
                 keep_subject = true
@@ -313,8 +313,8 @@ local resolve_from = Scope.resolve_from
             patch_lines[#patch_lines + 1] = lines[n]
         end
         local patch = #patch_lines > 0 and (table.concat(patch_lines, "\n") .. "\n") or ""
-        FS.write_file(resolve_from(cwd or ".", paths[1]), msg)
-        FS.write_file(resolve_from(cwd or ".", paths[2]), patch)
+        FS.write_file(resolve_from(cwd, paths[1]), msg)
+        FS.write_file(resolve_from(cwd, paths[2]), patch)
 
         local author, email = mail_author(headers.from)
         print("Author: " .. (author or ""))

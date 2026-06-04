@@ -4,7 +4,7 @@ local Refs = loadModule("lib.refs")
 local ShowRef = {}
 
 function ShowRef.run(cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     for _, ref in ipairs(Refs.collect(git_dir)) do
         print(ref.oid .. " " .. ref.name)
     end

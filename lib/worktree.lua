@@ -16,7 +16,7 @@ end
 
 local function has_tracked_under(index, rel)
     local prefix = rel == "" and "" or (rel .. "/")
-    for path in pairs(index or {}) do
+    for path in pairs(index) do
         if path:sub(1, #prefix) == prefix then
             return true
         end
@@ -26,7 +26,7 @@ end
 
 local function remove_missing_under(repo, index, rel)
     local prefix = (rel == "" or rel == ".") and "" or (rel .. "/")
-    for path in pairs(index or {}) do
+    for path in pairs(index) do
         if (prefix == "" or path:sub(1, #prefix) == prefix) and not FS.exists(FS.path_join(repo, path)) then
             index[path] = nil
         end
@@ -34,9 +34,8 @@ local function remove_missing_under(repo, index, rel)
 end
 
 function Worktree.list_files(root, prefix, out, progress, opts)
-    opts = opts or {}
-    local git_dir = opts.git_dir or FS.path_join(root, ".git")
-    local index = opts.index or {}
+    local git_dir = opts.git_dir
+    local index = opts.index
     for _, name in ipairs(FS.list(FS.path_join(root, prefix))) do
         if not (prefix == "" and (name == ".git" or name == "rom")) then
             local rel = prefix == "" and name or (prefix .. "/" .. name)

@@ -5,12 +5,12 @@ local Revision = loadModule("lib.revision")
 local CommitTree = {}
 
 function CommitTree.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local tree
     local parents = {}
     local message = ""
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "-p" then
             parents[#parents + 1] = Revision.resolve(git_dir, args[i + 1])
@@ -26,7 +26,7 @@ function CommitTree.run(args, cwd)
     if not tree then
         error("commit-tree requires a tree")
     end
-    print(Objects.write_commit(git_dir, tree, parents, message))
+    print(Objects.write_commit(git_dir, tree, parents, message, {}))
 end
 
 function CommitTree.cli(argv, env)

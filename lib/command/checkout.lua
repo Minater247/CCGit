@@ -25,8 +25,7 @@ local function unique_remote_tracking_branch(git_dir, branch)
 end
 
 function Checkout.run(target, opts)
-    opts = opts or {}
-    local repo, git_dir = Path.require_repo(opts.cwd or ".")
+    local repo, git_dir = Path.require_repo(opts.cwd)
     if opts.new_branch then
         local start = Revision.resolve(git_dir, target or "HEAD")
         local old = Refs.head_oid(git_dir) or Refs.zero_oid()

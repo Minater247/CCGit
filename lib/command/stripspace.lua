@@ -32,7 +32,7 @@ end
 function Stripspace.run(args)
     local strip_comments = false
     local comment_lines = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-s" or arg == "--strip-comments" then
             strip_comments = true
         elseif arg == "-c" or arg == "--comment-lines" then

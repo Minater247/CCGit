@@ -70,10 +70,10 @@ local function commits_between(git_dir, head, stop)
 end
 
 function Cherry.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local verbose = false
     local revs = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-v" then
             verbose = true
         elseif arg:sub(1, 1) ~= "-" then

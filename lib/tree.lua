@@ -73,14 +73,14 @@ function Tree.commit_index(git_dir, oid)
 end
 
 function Tree.index_equals(a, b)
-    for path, entry in pairs(a or {}) do
-        local other = b and b[path]
+    for path, entry in pairs(a) do
+        local other = b[path]
         if not other or other.oid ~= entry.oid or other.mode ~= entry.mode then
             return false
         end
     end
-    for path in pairs(b or {}) do
-        if not a or not a[path] then
+    for path in pairs(b) do
+        if not a[path] then
             return false
         end
     end
@@ -88,7 +88,7 @@ function Tree.index_equals(a, b)
 end
 
 function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progress)
-    for path in pairs(old_index or {}) do
+    for path in pairs(old_index) do
         if not new_index[path] then
             local full = FS.path_join(repo, path)
             if FS.exists(full) and not FS.isDir(full) then
@@ -97,7 +97,7 @@ function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progr
         end
         Progress.maybe(progress or Tree)
     end
-    for path, entry in pairs(new_index or {}) do
+    for path, entry in pairs(new_index) do
         local kind, content = Objects.read_loose(git_dir, entry.oid)
         if kind ~= "blob" then
             error(path .. " is not a blob")
@@ -105,7 +105,7 @@ function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progr
         FS.write_file(FS.path_join(repo, path), content)
         Progress.maybe(progress or Tree)
     end
-    Objects.write_index(git_dir, new_index or {}, repo)
+    Objects.write_index(git_dir, new_index, repo)
 end
 
 function Tree.from_index(git_dir, index, prefix)

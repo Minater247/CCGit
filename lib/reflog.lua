@@ -161,7 +161,7 @@ local function expire_reflog(git_dir, ref, opts)
 end
 
 function Reflog.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local sub = args[1]
     local ref = "HEAD"
     if sub == "list" then

@@ -6,7 +6,7 @@ local Revision = loadModule("lib.revision")
 local Reset = {}
 
 function Reset.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local hard = false
     local rev = "HEAD"
     for _, arg in ipairs(args) do

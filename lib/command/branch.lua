@@ -95,7 +95,7 @@ local function branch_format_line(format, row, abbrev)
 end
 
 function Branch.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local opts = {
         action = "list",
         all = false,
@@ -123,7 +123,7 @@ function Branch.run(args, cwd)
         values = {},
     }
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "--show-current" then
             print(Refs.current_branch(git_dir) or "")

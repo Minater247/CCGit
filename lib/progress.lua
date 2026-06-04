@@ -55,7 +55,6 @@ function Progress.yield()
 end
 
 function Progress.maybe(state, step)
-    state = state or Progress
     step = step or 1
     state._yield_count = (state._yield_count or 0) + step
     local t = now_ms()

@@ -6,9 +6,9 @@ local Util = loadModule("lib.util")
 local Grep = {}
 
 function Grep.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local pattern
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg:sub(1, 1) ~= "-" and not pattern then
             pattern = arg
         end

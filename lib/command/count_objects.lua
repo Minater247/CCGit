@@ -4,7 +4,7 @@ local Path = loadModule("lib.path")
 local CountObjects = {}
 
 function CountObjects.run(cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local count = 0
     local size = 0
     local obj_root = FS.path_join(git_dir, "objects")

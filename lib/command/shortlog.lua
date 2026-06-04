@@ -5,7 +5,7 @@ local Revision = loadModule("lib.revision")
 local Shortlog = {}
 
 function Shortlog.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local oid = Revision.resolve(git_dir, args[1] or "HEAD")
     local authors = {}
     local order = {}

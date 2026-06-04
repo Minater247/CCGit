@@ -19,12 +19,12 @@ local function prefixed_index(index, prefix)
 end
 
 function ReadTree.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local update_worktree = false
     local reset = false
     local prefix = ""
     local trees = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-u" then
             update_worktree = true
         elseif arg == "--reset" then

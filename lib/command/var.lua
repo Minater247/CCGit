@@ -6,7 +6,7 @@ local Var = {}
 
 function Var.run(args, cwd)
     local key = args and args[1]
-    local _, git_dir = Path.find_repo(cwd or ".")
+    local _, git_dir = Path.find_repo(cwd)
     local function ident()
         local identity = ConfigStore.require_identity(git_dir)
         return identity.name .. " <" .. identity.email .. "> " .. tostring(Util.unix_time()) .. " +0000"

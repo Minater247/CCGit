@@ -5,7 +5,7 @@ local Revision = loadModule("lib.revision")
 local MergeBase = {}
 
 function MergeBase.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     if #args < 2 then
         error("usage: git merge-base <commit> <commit>")
     end

@@ -5,7 +5,7 @@ local Worktree = loadModule("lib.worktree")
 local Add = {}
 
 function Add.run(paths, cwd)
-    cwd = Path.resolve_local(cwd or ".")
+    cwd = Path.resolve_local(cwd)
     local repo, git_dir = Path.require_repo(cwd)
     local index = Objects.read_index(git_dir)
     if #paths == 0 then

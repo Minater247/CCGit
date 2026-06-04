@@ -5,7 +5,7 @@ local Revision = loadModule("lib.revision")
 local UpdateRef = {}
 
 function UpdateRef.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local delete = args[1] == "-d"
     if delete then
         local ref = args[2]

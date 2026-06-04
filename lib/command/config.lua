@@ -46,7 +46,7 @@ local function parse_args(args)
         append = false,
         values = {},
     }
-    local argv = args or {}
+    local argv = args
     local command
     local i = 1
     if subcommands[argv[1]] then
@@ -183,10 +183,10 @@ local function resolve_context(cwd, opts, for_write)
         return nil, ConfigStore.global_path()
     end
     if opts.scope == "local" or for_write then
-        _, git_dir = Path.require_repo(cwd or ".")
+        _, git_dir = Path.require_repo(cwd)
         return git_dir, ConfigStore.local_path(git_dir)
     end
-    local _, found_git_dir = Path.find_repo(cwd or ".")
+    local _, found_git_dir = Path.find_repo(cwd)
     return found_git_dir, found_git_dir and ConfigStore.local_path(found_git_dir) or nil
 end
 

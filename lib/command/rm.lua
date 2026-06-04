@@ -5,11 +5,11 @@ local Path = loadModule("lib.path")
 local Rm = {}
 
 function Rm.run(args, cwd)
-    cwd = Path.resolve_local(cwd or ".")
+    cwd = Path.resolve_local(cwd)
     local repo, git_dir = Path.require_repo(cwd)
     local cached = false
     local paths = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--cached" then
             cached = true
         elseif arg:sub(1, 1) ~= "-" then

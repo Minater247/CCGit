@@ -127,7 +127,6 @@ local read_config = ConfigStore.read
 local remote_url = ConfigStore.remote_url
 
 local function fetch_pack(url, opts, git_dir)
-    opts = opts or {}
     opts.version = opts.version or Repo.version
     return Fetch.fetch_pack(url, opts, git_dir)
 end
@@ -147,17 +146,16 @@ end
 
 local function merge_headers(base, extra)
     local out = {}
-    for k, v in pairs(base or {}) do
+    for k, v in pairs(base) do
         out[k] = v
     end
-    for k, v in pairs(extra or {}) do
+    for k, v in pairs(extra) do
         out[k] = v
     end
     return out
 end
 
 function Repo.clone(url, dest, opts)
-    opts = opts or {}
     url = normalize_clone_url(url)
     local clean_url, auth_headers = Credential.auth_for_url(url)
     dest = resolve_local_path(dest or repo_name_from_url(url))
@@ -252,8 +250,7 @@ Repo.ls_remote = LsRemote.run
 Repo.remote = Remote.run
 
 function Repo.fetch(args, cwd, opts)
-    opts = opts or {}
-    local repo, git_dir = find_repo(cwd or ".")
+    local repo, git_dir = find_repo(cwd)
     local remote_name = "origin"
     local url
     if args[1] then
@@ -293,8 +290,7 @@ function Repo.fetch(args, cwd, opts)
 end
 
 function Repo.pull(args, cwd, opts)
-    opts = opts or {}
-    local repo, git_dir = find_repo(cwd or ".")
+    local repo, git_dir = find_repo(cwd)
     local branch = current_branch(git_dir)
     if not branch then
         error("cannot pull while HEAD is detached")

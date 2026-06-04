@@ -7,13 +7,13 @@ local Revision = loadModule("lib.revision")
 local NameRev = {}
 
 function NameRev.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local tags_only = false
     local name_only = false
     local all = false
     local always = false
     local revs = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--tags" then
             tags_only = true
         elseif arg == "--name-only" then

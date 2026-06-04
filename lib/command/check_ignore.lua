@@ -6,14 +6,14 @@ local Util = loadModule("lib.util")
 local CheckIgnore = {}
 
 function CheckIgnore.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local verbose = false
     local non_matching = false
     local no_index = false
     local stdin = false
     local nul = false
     local paths = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-v" or arg == "--verbose" then
             verbose = true
         elseif arg == "-n" or arg == "--non-matching" then

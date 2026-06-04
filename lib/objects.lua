@@ -49,7 +49,7 @@ function Objects.read_loose(git_dir, oid)
 end
 
 function Objects.write_pack_entries_loose(git_dir, pack, entries, progress)
-    for _, entry in ipairs(entries or {}) do
+    for _, entry in ipairs(entries) do
         local kind, content = Decode.read_object(pack, entries, entry.oid, progress)
         Objects.write_loose_known(git_dir, entry.oid, kind, content)
         Progress.maybe(progress or Objects)
@@ -72,21 +72,20 @@ function Objects.parse_commit(content)
 end
 
 function Objects.write_commit(git_dir, tree, parents, message, opts)
-    opts = opts or {}
     local now = Util.unix_time(opts.time)
     local identity = opts.name and opts.email and { name = opts.name, email = opts.email } or ConfigStore.require_identity(git_dir)
     local name = identity.name
     local email = identity.email
     local ident = name .. " <" .. email .. "> " .. tostring(now) .. " +0000"
     local parts = { "tree " .. tree .. "\n" }
-    for _, parent in ipairs(parents or {}) do
+    for _, parent in ipairs(parents) do
         if parent and parent ~= "" then
             parts[#parts + 1] = "parent " .. parent .. "\n"
         end
     end
     parts[#parts + 1] = "author " .. ident .. "\n"
     parts[#parts + 1] = "committer " .. ident .. "\n\n"
-    parts[#parts + 1] = tostring(message or ""):gsub("\n*$", "") .. "\n"
+    parts[#parts + 1] = message:gsub("\n*$", "") .. "\n"
     return Objects.write_loose(git_dir, "commit", table.concat(parts))
 end
 

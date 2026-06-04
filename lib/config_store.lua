@@ -104,7 +104,6 @@ function Config.read_entries_path(path, scope, includes, seen)
 end
 
 function Config.entries(git_dir, opts)
-    opts = opts or {}
     local entries = {}
     local function append(path, scope)
         for _, entry in ipairs(Config.read_entries_path(path, scope, opts.includes ~= false)) do
@@ -136,7 +135,7 @@ end
 
 function Config.get(git_dir, key)
     local value
-    for _, entry in ipairs(Config.entries(git_dir)) do
+    for _, entry in ipairs(Config.entries(git_dir, {})) do
         if entry.key == key then
             value = entry.value
         end
@@ -186,7 +185,6 @@ local function write_entries(path, entries)
 end
 
 function Config.set_path(path, key, value, opts)
-    opts = opts or {}
     local section, leaf = key:match("^(.*)%.([^.]+)$")
     if not section or not leaf then
         error("key does not contain a section: " .. tostring(key))
@@ -214,7 +212,6 @@ function Config.set_path(path, key, value, opts)
 end
 
 function Config.unset_path(path, key, opts)
-    opts = opts or {}
     local entries = Config.parse_entries(Config.read_path(path))
     local out = {}
     local removed = 0

@@ -141,13 +141,13 @@ local is_ancestor = Scope.is_ancestor
     end
 
     function Repo.fmt_merge_msg(args, cwd)
-        local _, git_dir = find_repo(cwd or ".")
+        local _, git_dir = find_repo(cwd)
         local message
         local into_name
         local log_limit = nil
         local file
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "-m" or arg == "--message" then
                 message = args[i + 1] or ""
@@ -179,7 +179,7 @@ local is_ancestor = Scope.is_ancestor
             end
             i = i + 1
         end
-        local input = file and FS.read_file(resolve_from(cwd or ".", file)) or (io.read("*a") or "")
+        local input = file and FS.read_file(resolve_from(cwd, file)) or (io.read("*a") or "")
         local sources = {}
         for _, line in ipairs(Util.split_lines(input)) do
             local source = parse_fetch_head_line(line)
@@ -234,7 +234,7 @@ local is_ancestor = Scope.is_ancestor
         local nl = "\n"
         local padding = 1
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "--mode" then
                 local value = args[i + 1] or ""

@@ -9,7 +9,7 @@ local Worktree = loadModule("lib.worktree")
 local Status = {}
 
 local function parse_status_args(args)
-    local parsed = Args.parse(args or {}, {
+    local parsed = Args.parse(args, {
         options = {
             porcelain = "optional",
             u = "optional",
@@ -54,7 +54,7 @@ end
 
 local function tracked_under(index, rel)
     local prefix = rel == "" and "" or (rel .. "/")
-    for path in pairs(index or {}) do
+    for path in pairs(index) do
         if path == rel or path:sub(1, #prefix) == prefix then
             return true
         end
@@ -85,8 +85,8 @@ local function normal_untracked(paths, index, head_index)
 end
 
 function Status.run(cwd, args)
-    local repo, git_dir = Path.require_repo(cwd or ".")
-    local opts = parse_status_args(args)
+    local repo, git_dir = Path.require_repo(cwd)
+    local opts = parse_status_args(args or {})
     local index = Objects.read_index(git_dir)
     local head = Refs.head_oid(git_dir)
     local has_commits = head ~= nil and head ~= ""

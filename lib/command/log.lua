@@ -14,7 +14,7 @@ local function parse_log_args(args)
         format = nil,
     }
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         local n = arg:match("^%-(%d+)$")
         if n then
@@ -55,7 +55,7 @@ local function head_or_empty_error(git_dir)
 end
 
 function Log.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local opts = parse_log_args(args)
     local oid = head_or_empty_error(git_dir)
     local shown = 0
@@ -80,7 +80,7 @@ function Log.run(args, cwd)
 end
 
 function Log.whatchanged(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local opts = parse_log_args(args)
     opts.oneline = true
     local oid = head_or_empty_error(git_dir)

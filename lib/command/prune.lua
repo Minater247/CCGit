@@ -30,7 +30,7 @@ local function mark_reachable_objects(git_dir, roots)
             error("unknown object type " .. tostring(kind) .. " for " .. oid)
         end
     end
-    for _, oid in ipairs(roots or {}) do
+    for _, oid in ipairs(roots) do
         mark(oid)
     end
     return seen
@@ -57,11 +57,11 @@ local function loose_object_ids(git_dir)
 end
 
 function Prune.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local dry_run = false
     local verbose = false
     local roots = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-n" or arg == "--dry-run" then
             dry_run = true
             verbose = true

@@ -56,10 +56,10 @@ local branch_config_get = Scope.branch_config_get
 
     local function merge_headers(base, extra)
         local out = {}
-        for k, v in pairs(base or {}) do
+        for k, v in pairs(base) do
             out[k] = v
         end
-        for k, v in pairs(extra or {}) do
+        for k, v in pairs(extra) do
             out[k] = v
         end
         return out
@@ -124,7 +124,7 @@ local branch_config_get = Scope.branch_config_get
     local function advertised_reachable_set(git_dir, refs)
         local stop = {}
         local seen = {}
-        for _, oid in pairs(refs or {}) do
+        for _, oid in pairs(refs) do
             mark_remote_reachable(git_dir, oid, stop, seen)
         end
         return stop
@@ -220,7 +220,7 @@ local branch_config_get = Scope.branch_config_get
         local delete = false
         local values = {}
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "-f" or arg == "--force" then
                 force = true
@@ -291,8 +291,7 @@ local branch_config_get = Scope.branch_config_get
     end
 
     function Repo.push(args, cwd, opts)
-        opts = opts or {}
-        local _, git_dir = find_repo(cwd or ".")
+        local _, git_dir = find_repo(cwd)
         local spec = resolve_push_args(args, git_dir)
         local url = remote_url(git_dir, spec.remote_name)
         if not url and spec.remote_name:match("^https?://") then

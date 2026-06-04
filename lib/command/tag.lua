@@ -6,7 +6,7 @@ local Revision = loadModule("lib.revision")
 local Tag = {}
 
 function Tag.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     if args[1] == "-d" then
         for i = 2, #args do
             local path = FS.path_join(git_dir, "refs", "tags", args[i])

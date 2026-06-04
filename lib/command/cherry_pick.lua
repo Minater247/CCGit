@@ -5,10 +5,10 @@ local Workflow = loadModule("lib.workflow")
 local CherryPick = {}
 
 function CherryPick.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local no_commit = false
     local revs = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-n" or arg == "--no-commit" then
             no_commit = true
         elseif arg:sub(1, 1) ~= "-" then

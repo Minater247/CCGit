@@ -7,12 +7,12 @@ local Util = loadModule("lib.util")
 local CheckoutIndex = {}
 
 function CheckoutIndex.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local all = false
     local force = false
     local prefix = ""
     local paths = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-a" or arg == "--all" then
             all = true
         elseif arg == "-f" or arg == "--force" then

@@ -17,7 +17,7 @@ function Path.resolve_from(cwd, path)
     if tostring(path or ""):sub(1, 1) == "/" then
         return Util.normalize_path(path)
     end
-    return Util.normalize_path(FS.path_join(cwd or ".", path))
+    return Util.normalize_path(FS.path_join(cwd, path))
 end
 
 function Path.relpath(from, to)

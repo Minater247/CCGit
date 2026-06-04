@@ -63,11 +63,11 @@ local list_tree_entries = Scope.list_tree_entries
     end
 
     function Repo.archive(args, cwd)
-        local _, git_dir = find_repo(cwd or ".")
+        local _, git_dir = find_repo(cwd)
         local output
         local treeish = "HEAD"
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "-o" or arg == "--output" then
                 output = args[i + 1]
@@ -110,7 +110,7 @@ local list_tree_entries = Scope.list_tree_entries
             end
         end
         parts[#parts + 1] = string.rep("\0", 1024)
-        FS.write_file(resolve_from(cwd or ".", output), table.concat(parts))
+        FS.write_file(resolve_from(cwd, output), table.concat(parts))
     end
 
     function Repo.get_tar_commit_id()

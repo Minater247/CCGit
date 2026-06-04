@@ -49,14 +49,14 @@ local function attr_values(repo, path)
 end
 
 function CheckAttr.run(args, cwd)
-    local repo = Path.require_repo(cwd or ".")
+    local repo = Path.require_repo(cwd)
     local all = false
     local stdin = false
     local attrs = {}
     local paths = {}
     local path_mode = false
     local saw_double_dash = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if path_mode then
             paths[#paths + 1] = arg
         elseif arg == "--" then

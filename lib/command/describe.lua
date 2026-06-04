@@ -6,10 +6,10 @@ local Util = loadModule("lib.util")
 local Describe = {}
 
 function Describe.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local rev = "HEAD"
     local always = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--always" then
             always = true
         elseif arg:sub(1, 1) ~= "-" then

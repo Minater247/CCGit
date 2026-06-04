@@ -6,10 +6,10 @@ local Worktree = loadModule("lib.worktree")
 local Clean = {}
 
 function Clean.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local force = false
     local dry_run = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-f" or arg == "--force" then
             force = true
         elseif arg == "-n" or arg == "--dry-run" then

@@ -61,7 +61,7 @@ local resolve_from = Scope.resolve_from
 
     function Repo.show_index(args)
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg:match("^%-%-object%-format=") then
                 local fmt = arg:match("=(.+)$")
@@ -94,7 +94,7 @@ local resolve_from = Scope.resolve_from
         local stat_only = false
         local paths = {}
         local i = 1
-        while i <= #(args or {}) do
+        while i <= #args do
             local arg = args[i]
             if arg == "-v" or arg == "--verbose" then
                 verbose = true
@@ -131,7 +131,7 @@ local resolve_from = Scope.resolve_from
             error("usage: git verify-pack [-v|-s] <pack>.idx...")
         end
         for _, path_arg in ipairs(paths) do
-            local idx_path = resolve_from(cwd or ".", path_arg)
+            local idx_path = resolve_from(cwd, path_arg)
             local pack_path = idx_path:gsub("%.idx$", ".pack")
             if pack_path == idx_path then
                 pack_path = idx_path .. ".pack"
@@ -217,10 +217,10 @@ local resolve_from = Scope.resolve_from
     end
 
     function Repo.prune_packed(args, cwd)
-        local _, git_dir = find_repo(cwd or ".")
+        local _, git_dir = find_repo(cwd)
         local dry_run = false
         local quiet = false
-        for _, arg in ipairs(args or {}) do
+        for _, arg in ipairs(args) do
             if arg == "-n" or arg == "--dry-run" then
                 dry_run = true
             elseif arg == "--no-dry-run" then
@@ -263,9 +263,9 @@ local resolve_from = Scope.resolve_from
     end
 
     function Repo.unpack_objects(args, cwd)
-        local _, git_dir = find_repo(cwd or ".")
+        local _, git_dir = find_repo(cwd)
         local dry_run = false
-        for _, arg in ipairs(args or {}) do
+        for _, arg in ipairs(args) do
             if arg == "-n" then
                 dry_run = true
             elseif arg == "-q" or arg == "-r" or arg == "--strict" or arg:match("^%-%-strict=") then

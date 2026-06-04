@@ -21,7 +21,6 @@ local function cwd()
 end
 
 function CLI.main(argv, version)
-    argv = argv or {}
     local cmd = argv[1]
     if not cmd or cmd == "-h" or cmd == "--help" or cmd == "help" then
         CLI.print_help()

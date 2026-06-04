@@ -18,13 +18,13 @@ local function content_from_index(git_dir, index, path)
 end
 
 function Apply.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local check = false
     local cached = false
     local update_index = false
     local reverse = false
     local patch_paths = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--check" then
             check = true
         elseif arg == "--cached" then

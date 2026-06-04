@@ -18,7 +18,7 @@ function InterpretTrailers.run(args)
     local if_exists = "addIfDifferentNeighbor"
     local only_trailers = false
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "--trailer" then
             local key, value = parse_trailer_arg(args[i + 1])

@@ -4,7 +4,7 @@ local Command = {}
 
 local function cwd_argv(method)
     return function(argv, env)
-        Repo[method](argv, env.cwd)
+        Repo[method](argv, env.cwd, {})
     end
 end
 
@@ -15,7 +15,7 @@ local function argv_only(method)
 end
 
 Command.clone = function(argv)
-    Repo.clone(argv[1], argv[2])
+    Repo.clone(argv[1], argv[2], {})
 end
 
 Command.fetch = cwd_argv("fetch")

@@ -69,11 +69,11 @@ end
 local function commit_summary(git_dir, old_index, new_index)
     local paths = {}
     local seen = {}
-    for path in pairs(old_index or {}) do
+    for path in pairs(old_index) do
         paths[#paths + 1] = path
         seen[path] = true
     end
-    for path in pairs(new_index or {}) do
+    for path in pairs(new_index) do
         if not seen[path] then
             paths[#paths + 1] = path
         end
@@ -82,8 +82,8 @@ local function commit_summary(git_dir, old_index, new_index)
 
     local summary = { changed = 0, insertions = 0, deletions = 0, creates = {}, deletes = {} }
     for _, path in ipairs(paths) do
-        local old_entry = old_index and old_index[path]
-        local new_entry = new_index and new_index[path]
+        local old_entry = old_index[path]
+        local new_entry = new_index[path]
         if not old_entry and new_entry then
             summary.changed = summary.changed + 1
             summary.creates[#summary.creates + 1] = { path = path, mode = new_entry.mode or "100644" }
@@ -130,8 +130,7 @@ local function print_commit_summary(summary)
 end
 
 function Commit.run(message, opts)
-    opts = opts or {}
-    local repo, git_dir = Path.require_repo(opts.cwd or ".")
+    local repo, git_dir = Path.require_repo(opts.cwd)
     if opts.all then
         local index = Objects.read_index(git_dir)
         Worktree.add_path(repo, git_dir, index, ".")

@@ -7,10 +7,10 @@ local Util = loadModule("lib.util")
 local CatFile = {}
 
 function CatFile.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local mode
     local rev
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-t" or arg == "-s" or arg == "-p" then
             mode = arg
         elseif arg:sub(1, 1) ~= "-" then

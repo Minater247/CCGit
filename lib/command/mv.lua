@@ -5,7 +5,7 @@ local Path = loadModule("lib.path")
 local Mv = {}
 
 function Mv.run(args, cwd)
-    cwd = Path.resolve_local(cwd or ".")
+    cwd = Path.resolve_local(cwd)
     local repo, git_dir = Path.require_repo(cwd)
     if #args < 2 then
         error("usage: git mv <source> <destination>")

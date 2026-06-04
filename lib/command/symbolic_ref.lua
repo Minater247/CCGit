@@ -5,11 +5,11 @@ local Util = loadModule("lib.util")
 local SymbolicRef = {}
 
 function SymbolicRef.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local quiet = false
     local delete = false
     local values = {}
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-q" or arg == "--quiet" then
             quiet = true
         elseif arg == "-d" or arg == "--delete" then

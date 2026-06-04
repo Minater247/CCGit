@@ -5,14 +5,14 @@ local Path = loadModule("lib.path")
 local HashObject = {}
 
 function HashObject.run(args, cwd)
-    cwd = Path.resolve_local(cwd or ".")
+    cwd = Path.resolve_local(cwd)
     local _, git_dir = Path.find_repo(cwd)
     local write = false
     local kind = "blob"
     local stdin = false
     local paths = {}
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "-w" then
             write = true

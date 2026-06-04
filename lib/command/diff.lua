@@ -19,7 +19,7 @@ local function parse_diff_args(args)
         paths = {},
     }
     local path_mode = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if path_mode then
             opts.paths[arg] = true
         elseif arg == "--" then
@@ -95,21 +95,20 @@ local function raw_status(old_entry, new_entry)
     return "M"
 end
 
-local function index_changes(old_index, new_index, opts)
-    opts = opts or {}
+local function index_changes(old_index, new_index)
     local paths = {}
     local seen = {}
-    for p in pairs(old_index or {}) do
+    for p in pairs(old_index) do
         if not seen[p] then paths[#paths + 1], seen[p] = p, true end
     end
-    for p in pairs(new_index or {}) do
+    for p in pairs(new_index) do
         if not seen[p] then paths[#paths + 1], seen[p] = p, true end
     end
     table.sort(paths)
     local changes = {}
     for _, path in ipairs(paths) do
-        local old_entry = old_index and old_index[path]
-        local new_entry = new_index and new_index[path]
+        local old_entry = old_index[path]
+        local new_entry = new_index[path]
         if (not old_entry and new_entry)
             or (old_entry and not new_entry)
             or (old_entry and new_entry and (old_entry.oid ~= new_entry.oid or old_entry.mode ~= new_entry.mode)) then
@@ -126,7 +125,6 @@ local function index_changes(old_index, new_index, opts)
 end
 
 local function print_raw_changes(changes, opts)
-    opts = opts or {}
     for _, change in ipairs(changes) do
         if opts.name_only then
             print(change.path)
@@ -148,7 +146,7 @@ end
 
 local function worktree_index(repo, git_dir, base_index, zero_changed_oid)
     local out = {}
-    for path, entry in pairs(base_index or {}) do
+    for path, entry in pairs(base_index) do
         local full = FS.path_join(repo, path)
         if FS.exists(full) and not FS.isDir(full) then
             local content = FS.read_file(full)
@@ -164,7 +162,7 @@ local function worktree_index(repo, git_dir, base_index, zero_changed_oid)
 end
 
 function Diff.run(args, cwd)
-    local repo, git_dir = Path.find_repo(cwd or ".")
+    local repo, git_dir = Path.find_repo(cwd)
     if not repo then
         error("warning: Not a git repository. Use --no-index to compare two paths outside a working tree\nusage: git diff --no-index [<options>] <path> <path>", 0)
     end
@@ -233,7 +231,7 @@ local function parse_raw_diff_args(args)
         cached = false,
         revs = {},
     }
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--name-only" then
             opts.name_only = true
         elseif arg == "--name-status" then
@@ -253,7 +251,7 @@ local function parse_raw_diff_args(args)
 end
 
 function Diff.tree(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local opts = parse_raw_diff_args(args)
     if #opts.revs == 0 then
         error("usage: git diff-tree <tree-ish> [<tree-ish>]")
@@ -284,7 +282,7 @@ function Diff.tree(args, cwd)
 end
 
 function Diff.index(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local opts = parse_raw_diff_args(args)
     local rev = opts.revs[1] or "HEAD"
     local old_index = Tree.to_index(git_dir, Revision.resolve_tree(git_dir, rev), "", {})
@@ -301,7 +299,7 @@ function Diff.index(args, cwd)
 end
 
 function Diff.files(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local opts = parse_raw_diff_args(args)
     local index = Objects.read_index(git_dir)
     local wt = worktree_index(repo, git_dir, index, true)

@@ -18,13 +18,13 @@ local function ref_matches_any(ref, patterns)
 end
 
 function PackRefs.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local all = false
     local no_prune = false
     local includes = {}
     local excludes = {}
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "--all" then
             all = true

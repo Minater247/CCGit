@@ -8,14 +8,14 @@ local Revision = loadModule("lib.revision")
 local Replace = {}
 
 function Replace.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local force = false
     local delete = false
     local list = #args == 0
     local format = "short"
     local values = {}
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "-f" or arg == "--force" then
             force = true

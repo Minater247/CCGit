@@ -10,10 +10,10 @@ local Fetch = {}
 
 local function merge_headers(base, extra)
     local out = {}
-    for k, v in pairs(base or {}) do
+    for k, v in pairs(base) do
         out[k] = v
     end
-    for k, v in pairs(extra or {}) do
+    for k, v in pairs(extra) do
         out[k] = v
     end
     return out
@@ -61,7 +61,6 @@ function Fetch.collect_haves(git_dir, limit)
 end
 
 function Fetch.fetch_pack(url, opts, git_dir)
-    opts = opts or {}
     url = URL.normalize_clone(url)
     local progress = opts.progress or Progress.new({ quiet = opts.quiet })
     local transport = opts.transport or Protocol.default_transport()
@@ -84,12 +83,12 @@ function Fetch.fetch_pack(url, opts, git_dir)
         error("remote did not advertise any fetchable refs")
     end
     local wants = {}
-    wants[#wants + 1] = Protocol.pkt_line("want " .. want_oids[1] .. " side-band-64k ofs-delta agent=ccgit/" .. (opts.version or "0.1.0") .. "\n")
+    wants[#wants + 1] = Protocol.pkt_line("want " .. want_oids[1] .. " side-band-64k ofs-delta agent=ccgit/" .. opts.version .. "\n")
     for i = 2, #want_oids do
         wants[#wants + 1] = Protocol.pkt_line("want " .. want_oids[i] .. "\n")
     end
     wants[#wants + 1] = Protocol.pkt_flush()
-    local have_oids = opts.haves or (git_dir and Fetch.collect_haves(git_dir, opts.negotiation_limit)) or {}
+    local have_oids = opts.haves or Fetch.collect_haves(git_dir, opts.negotiation_limit)
     for _, oid in ipairs(have_oids) do
         wants[#wants + 1] = Protocol.pkt_line("have " .. oid .. "\n")
         Progress.maybe(progress)

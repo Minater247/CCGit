@@ -34,14 +34,14 @@ local function merge_file_contents(ours, base, theirs, labels, favor)
 end
 
 function MergeFile.run(args, cwd)
-    local _, git_dir = Path.find_repo(cwd or ".")
+    local _, git_dir = Path.find_repo(cwd)
     local stdout = false
     local object_id = false
     local favor
     local labels = {}
     local paths = {}
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "-p" or arg == "--stdout" then
             stdout = true
@@ -69,7 +69,7 @@ function MergeFile.run(args, cwd)
     local contents = {}
     if object_id then
         if not git_dir then
-            _, git_dir = Path.require_repo(cwd or ".")
+            _, git_dir = Path.require_repo(cwd)
         end
         for n = 1, 3 do
             local oid = Revision.resolve(git_dir, paths[n])
@@ -81,7 +81,7 @@ function MergeFile.run(args, cwd)
         end
     else
         for n = 1, 3 do
-            contents[n] = FS.read_file(Path.resolve_from(cwd or ".", paths[n]))
+            contents[n] = FS.read_file(Path.resolve_from(cwd, paths[n]))
         end
     end
     labels[1] = labels[1] or paths[1]
@@ -93,7 +93,7 @@ function MergeFile.run(args, cwd)
     elseif stdout or object_id then
         io.write(merged)
     else
-        FS.write_file(Path.resolve_from(cwd or ".", paths[1]), merged)
+        FS.write_file(Path.resolve_from(cwd, paths[1]), merged)
     end
 end
 

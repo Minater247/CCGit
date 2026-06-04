@@ -34,10 +34,10 @@ local function tree_from_mktree_entries(git_dir, entries, prefix)
 end
 
 function MkTree.run(args, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local nul = false
     local allow_missing = false
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "-z" then
             nul = true
         elseif arg == "--missing" then

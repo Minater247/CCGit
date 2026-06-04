@@ -4,7 +4,7 @@ local Path = loadModule("lib.path")
 local MkTag = {}
 
 function MkTag.run(_, cwd)
-    local _, git_dir = Path.require_repo(cwd or ".")
+    local _, git_dir = Path.require_repo(cwd)
     local data = io.read("*a") or ""
     local object = data:match("^object (%x+)\n")
     local kind = data:match("\ntype (%S+)\n")

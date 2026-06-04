@@ -6,19 +6,18 @@ local LsRemote = {}
 
 local function merge_headers(base, extra)
     local out = {}
-    for k, v in pairs(base or {}) do
+    for k, v in pairs(base) do
         out[k] = v
     end
-    for k, v in pairs(extra or {}) do
+    for k, v in pairs(extra) do
         out[k] = v
     end
     return out
 end
 
 function LsRemote.run(args, opts)
-    opts = opts or {}
     local url
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg:sub(1, 1) ~= "-" then
             url = arg
             break
@@ -45,7 +44,7 @@ function LsRemote.run(args, opts)
 end
 
 function LsRemote.cli(argv)
-    return LsRemote.run(argv)
+    return LsRemote.run(argv, {})
 end
 
 return LsRemote

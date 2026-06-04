@@ -7,13 +7,13 @@ local Tree = loadModule("lib.tree")
 local Restore = {}
 
 function Restore.run(args, cwd)
-    cwd = Path.resolve_local(cwd or ".")
+    cwd = Path.resolve_local(cwd)
     local repo, git_dir = Path.require_repo(cwd)
     local staged = false
     local source
     local paths = {}
     local i = 1
-    while i <= #(args or {}) do
+    while i <= #args do
         local arg = args[i]
         if arg == "--staged" then
             staged = true

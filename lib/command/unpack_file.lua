@@ -6,7 +6,7 @@ local Revision = loadModule("lib.revision")
 local UnpackFile = {}
 
 function UnpackFile.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local oid = Revision.resolve(git_dir, args and args[1])
     local kind, content = Objects.read_loose(git_dir, oid)
     if kind ~= "blob" then

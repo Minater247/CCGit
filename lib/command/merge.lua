@@ -10,10 +10,10 @@ local Workflow = loadModule("lib.workflow")
 local Merge = {}
 
 function Merge.run(args, cwd)
-    local repo, git_dir = Path.require_repo(cwd or ".")
+    local repo, git_dir = Path.require_repo(cwd)
     local no_commit = false
     local target
-    for _, arg in ipairs(args or {}) do
+    for _, arg in ipairs(args) do
         if arg == "--no-commit" then
             no_commit = true
         elseif arg:sub(1, 1) ~= "-" then
@@ -60,7 +60,7 @@ function Merge.run(args, cwd)
     end
     local tree = Tree.from_index(git_dir, merged, "")
     local message = "Merge " .. target
-    local oid = Objects.write_commit(git_dir, tree, { head, theirs }, message)
+    local oid = Objects.write_commit(git_dir, tree, { head, theirs }, message, {})
     Refs.update_head(git_dir, oid, "merge " .. target)
     Objects.checkout_commit(repo, oid)
     print("Merge made by the 'ort' strategy.")

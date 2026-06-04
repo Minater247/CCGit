@@ -11,7 +11,7 @@ function Workflow.union_paths(...)
     local rows = {}
     for i = 1, select("#", ...) do
         local map = select(i, ...)
-        for path in pairs(map or {}) do
+        for path in pairs(map) do
             if not seen[path] then
                 seen[path] = true
                 rows[#rows + 1] = path
@@ -111,7 +111,7 @@ function Workflow.apply_commit_delta(repo, git_dir, commit_oid, reverse, no_comm
         local subject = commit.message:match("([^\n]+)") or commit_oid:sub(1, 7)
         local message = reverse and ("Revert \"" .. subject .. "\"") or subject
         local tree = Tree.from_index(git_dir, result, "")
-        local oid = Objects.write_commit(git_dir, tree, { head }, message)
+        local oid = Objects.write_commit(git_dir, tree, { head }, message, {})
         Refs.update_head(git_dir, oid, (reverse and "revert: " or "cherry-pick: ") .. message)
         Objects.checkout_commit(repo, oid)
         print("[" .. (Refs.current_branch(git_dir) or "detached HEAD") .. " " .. oid:sub(1, 7) .. "] " .. message)
