@@ -1,3 +1,5 @@
 .DS_Store
 *.augh.*
 *EN*.md
+dist/
+node_modules/
