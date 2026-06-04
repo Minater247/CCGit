@@ -4,6 +4,9 @@ It's `git` for ComputerCraft!
 
 Handles HTTP/S repositories and the commands listed below.
 
+This repository was initialized and all work has been done with this project!
+
+<aside>If you want a text editor just as powerful to match, check out my Neovim clone for CC, [CCVim](https://github.com/Minater247/CCVim/tree/rewrite-2026)!</aside>
 
 ## Installation
 
