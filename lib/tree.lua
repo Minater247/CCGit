@@ -196,35 +196,6 @@ function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progr
     Objects.write_index(git_dir, new_index, repo)
 end
 
-function Tree.from_index(git_dir, index, prefix)
-    local children = {}
-    for p, e in pairs(index) do
-        if prefix == "" or p:sub(1, #prefix + 1) == prefix .. "/" then
-            local rest = prefix == "" and p or p:sub(#prefix + 2)
-            local head = rest:match("^([^/]+)/.+$")
-            if head then
-                children[head] = children[head] or { mode = "40000", children = true }
-            elseif rest ~= "" then
-                children[rest] = { mode = e.mode, oid = e.oid }
-            end
-        end
-    end
-    local rows = {}
-    for name, e in pairs(children) do
-        if e.children then
-            local child_prefix = prefix == "" and name or (prefix .. "/" .. name)
-            e.oid = Tree.from_index(git_dir, index, child_prefix)
-        end
-        rows[#rows + 1] = { name = name, mode = e.mode, oid = e.oid }
-    end
-    table.sort(rows, function(a, b) return a.name < b.name end)
-    local parts = {}
-    for _, e in ipairs(rows) do
-        parts[#parts + 1] = e.mode .. " " .. e.name .. "\0" .. Util.hex_to_bin(e.oid)
-    end
-    return Objects.write_loose(git_dir, "tree", table.concat(parts))
-end
-
 function Tree.oid_from_index(index, prefix)
     local children = {}
     for p, e in pairs(index) do
@@ -295,9 +266,44 @@ function Tree.index_tree(index)
     local root = new_index_tree_node()
     for path, entry in pairs(index) do
         index_tree_add(root, path, entry)
+        Progress.maybe(Tree)
     end
     compute_index_tree_oid(root)
     return root
+end
+
+local function subindex(index, prefix)
+    if not prefix or prefix == "" then
+        return index
+    end
+    local out = {}
+    for path, entry in pairs(index) do
+        if path:sub(1, #prefix + 1) == prefix .. "/" then
+            out[path:sub(#prefix + 2)] = entry
+        end
+    end
+    return out
+end
+
+local function write_index_tree_node(git_dir, node)
+    local parts = {}
+    for _, row in ipairs(node.rows or {}) do
+        local oid = row.oid
+        if row.child then
+            oid = write_index_tree_node(git_dir, row.child)
+        end
+        parts[#parts + 1] = row.mode .. " " .. row.name .. "\0" .. Util.hex_to_bin(oid)
+        Progress.maybe(Tree)
+    end
+    return Objects.write_loose(git_dir, "tree", table.concat(parts))
+end
+
+function Tree.write_index_tree(git_dir, index, prefix)
+    return write_index_tree_node(git_dir, Tree.index_tree(subindex(index, prefix or "")))
+end
+
+function Tree.from_index(git_dir, index, prefix)
+    return Tree.write_index_tree(git_dir, index, prefix)
 end
 
 local function tree_entries_by_name(git_dir, tree_oid)

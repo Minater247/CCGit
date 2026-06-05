@@ -1,6 +1,7 @@
 local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
+local Refs = loadModule("lib.refs")
 local Revision = loadModule("lib.revision")
 local Tree = loadModule("lib.tree")
 
@@ -32,20 +33,34 @@ function Restore.run(args, cwd)
     end
     local index = Objects.read_index(git_dir)
     local tree_oid = source and Revision.resolve_tree(git_dir, source)
+    if staged and not source then
+        local head = Refs.head_oid(git_dir)
+        tree_oid = head and head ~= "" and Revision.resolve_tree(git_dir, head) or nil
+    end
     for _, path in ipairs(paths) do
-        local entry = tree_oid and Tree.lookup(git_dir, tree_oid, path) or index[path]
+        local entry
+        if staged then
+            entry = tree_oid and Tree.lookup(git_dir, tree_oid, path) or nil
+        else
+            entry = tree_oid and Tree.lookup(git_dir, tree_oid, path) or index[path]
+        end
+        if staged and not source and not entry then
+            index[path] = nil
+            goto continue
+        end
         if not entry then
             error("error: pathspec '" .. path .. "' did not match any file(s) known to git", 0)
-        end
-        local kind, content = Objects.read_loose(git_dir, entry.oid)
-        if kind ~= "blob" then
-            error(path .. " is not a file")
         end
         if staged then
             index[path] = { mode = entry.mode, oid = entry.oid }
         else
+            local kind, content = Objects.read_loose(git_dir, entry.oid)
+            if kind ~= "blob" then
+                error(path .. " is not a file")
+            end
             FS.write_file(FS.path_join(repo, path), content)
         end
+        ::continue::
     end
     if staged then
         Objects.write_index(git_dir, index, repo)

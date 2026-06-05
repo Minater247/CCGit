@@ -23,11 +23,23 @@ end
 function Path.relpath(from, to)
     from = Util.normalize_path(from)
     to = Util.normalize_path(to)
-    if from == to then
-        return "."
+    local function relative(a, b)
+        if a == b then
+            return "."
+        end
+        if a ~= "" and b:sub(1, #a + 1) == a .. "/" then
+            return b:sub(#a + 2)
+        end
     end
-    if from ~= "" and to:sub(1, #from + 1) == from .. "/" then
-        return to:sub(#from + 2)
+    local rel = relative(from, to)
+    if rel then
+        return rel
+    end
+    local rootless_from = from:gsub("^/", "")
+    local rootless_to = to:gsub("^/", "")
+    rel = relative(rootless_from, rootless_to)
+    if rel then
+        return rel
     end
     error("path is outside repository: " .. tostring(to))
 end

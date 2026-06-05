@@ -12,6 +12,10 @@ local function entry_mtime(entry)
     return entry.mtime, math.floor((entry.mtime_nsec or 0) / 1000000)
 end
 
+local function entry_ctime(entry)
+    return entry.ctime, math.floor((entry.ctime_nsec or 0) / 1000000)
+end
+
 function WorktreeState.index_modified(git_dir)
     local path = FS.path_join(git_dir, "index")
     if not FS.exists(path) then
@@ -32,6 +36,14 @@ function WorktreeState.state(repo, path, entry, index_modified)
     if not entry.mtime then
         return "check"
     end
+    if entry.ctime and attrs.created then
+        local ctime, ctime_ms = math.floor(attrs.created / 1000), math.floor(((attrs.created % 1000) * 1000000) / 1000000)
+        local comparable_ctime_ms = (entry.ctime_nsec or 0) % 1000000 == 0
+        local entry_ctime_sec, entry_ctime_ms = entry_ctime(entry)
+        if entry_ctime_sec ~= ctime or (comparable_ctime_ms and entry_ctime_ms ~= ctime_ms) then
+            return "modified"
+        end
+    end
     local mtime, mtime_ms, modified = stat_mtime(attrs)
     local comparable_ms = (entry.mtime_nsec or 0) % 1000000 == 0
     local entry_sec, entry_ms = entry_mtime(entry)
@@ -40,6 +52,8 @@ function WorktreeState.state(repo, path, entry, index_modified)
         if index_modified and modified > index_modified then
             return "modified"
         elseif index_modified and modified == index_modified then
+            return "check"
+        elseif index_modified and math.floor(index_modified / 1000) == mtime then
             return "check"
         end
         return "clean"

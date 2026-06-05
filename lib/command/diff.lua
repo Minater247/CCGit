@@ -18,6 +18,7 @@ local function parse_diff_args(args)
         full_index = false,
         abbrev = 7,
         color = nil,
+        cached = false,
         paths = {},
     }
     local path_mode = false
@@ -32,6 +33,8 @@ local function parse_diff_args(args)
             opts.name_status = true
         elseif arg == "--stat" then
             opts.stat = true
+        elseif arg == "--cached" or arg == "--staged" then
+            opts.cached = true
         elseif arg == "--full-index" then
             opts.full_index = true
             opts.abbrev = 40
@@ -166,15 +169,27 @@ local function print_hunks(old_lines, new_lines, opts)
     end
 end
 
-local function print_file_diff_with_opts(path, old_content, new_content, opts)
+local function print_file_diff_with_opts(path, old_content, new_content, opts, status, old_mode, new_mode)
     local old_lines = Text.content_lines(old_content)
     local new_lines = Text.content_lines(new_content)
-    local old_oid = Objects.object_oid("blob", old_content):sub(1, opts.abbrev)
-    local new_oid = Objects.object_oid("blob", new_content):sub(1, opts.abbrev)
+    local old_oid = (status == "A" and Refs.zero_oid() or Objects.object_oid("blob", old_content)):sub(1, opts.abbrev)
+    local new_oid = (status == "D" and Refs.zero_oid() or Objects.object_oid("blob", new_content)):sub(1, opts.abbrev)
     Color.print(opts.use_color, "diff_meta", "diff --git a/" .. path .. " b/" .. path)
-    Color.print(opts.use_color, "diff_meta", "index " .. old_oid .. ".." .. new_oid .. " 100644")
-    Color.print(opts.use_color, "diff_meta", "--- a/" .. path)
-    Color.print(opts.use_color, "diff_meta", "+++ b/" .. path)
+    if status == "A" then
+        Color.print(opts.use_color, "diff_meta", "new file mode " .. (new_mode or "100644"))
+        Color.print(opts.use_color, "diff_meta", "index " .. old_oid .. ".." .. new_oid)
+        Color.print(opts.use_color, "diff_meta", "--- /dev/null")
+        Color.print(opts.use_color, "diff_meta", "+++ b/" .. path)
+    elseif status == "D" then
+        Color.print(opts.use_color, "diff_meta", "deleted file mode " .. (old_mode or "100644"))
+        Color.print(opts.use_color, "diff_meta", "index " .. old_oid .. ".." .. new_oid)
+        Color.print(opts.use_color, "diff_meta", "--- a/" .. path)
+        Color.print(opts.use_color, "diff_meta", "+++ /dev/null")
+    else
+        Color.print(opts.use_color, "diff_meta", "index " .. old_oid .. ".." .. new_oid .. " " .. (new_mode or old_mode or "100644"))
+        Color.print(opts.use_color, "diff_meta", "--- a/" .. path)
+        Color.print(opts.use_color, "diff_meta", "+++ b/" .. path)
+    end
     print_hunks(old_lines, new_lines, opts)
 end
 
@@ -274,6 +289,59 @@ local function worktree_index(repo, git_dir, base_index, zero_changed_oid)
     return out
 end
 
+local function commit_tree_oid(git_dir, commit_oid)
+    if not commit_oid or commit_oid == "" then
+        return nil
+    end
+    local kind, content = Objects.read_loose(git_dir, commit_oid)
+    if kind ~= "commit" then
+        error(commit_oid .. " is not a commit")
+    end
+    return Objects.parse_commit(content).tree
+end
+
+local function blob_content(git_dir, entry)
+    if not entry then
+        return ""
+    end
+    local kind, content = Objects.read_loose(git_dir, entry.oid)
+    if kind ~= "blob" then
+        error(entry.oid .. " is not a blob")
+    end
+    return content
+end
+
+local function staged_diff_changes(git_dir, index, opts)
+    local tree_oid = commit_tree_oid(git_dir, Refs.head_oid(git_dir))
+    local staged = Tree.diff_index_to_tree(git_dir, index, tree_oid)
+    local paths = {}
+    for path in pairs(staged) do
+        paths[#paths + 1] = path
+    end
+    table.sort(paths)
+    local changes = {}
+    for _, path in ipairs(paths) do
+        if (not has_path_filter(opts.paths)) or opts.paths[path] then
+            local old_entry = tree_oid and Tree.lookup(git_dir, tree_oid, path) or nil
+            local new_entry = index[path]
+            local change = {
+                path = path,
+                status = staged[path],
+                deleted = staged[path] == "D",
+                old_entry = old_entry,
+                new_entry = new_entry,
+            }
+            if not opts.name_only and not opts.name_status then
+                change.old_content = blob_content(git_dir, old_entry)
+                change.new_content = blob_content(git_dir, new_entry)
+            end
+            changes[#changes + 1] = change
+        end
+        Progress.maybe(Diff)
+    end
+    return changes
+end
+
 function Diff.run(args, cwd)
     local repo, git_dir = Path.find_repo(cwd)
     if not repo then
@@ -282,13 +350,16 @@ function Diff.run(args, cwd)
     local opts = parse_diff_args(args)
     opts.use_color = Color.enabled(git_dir, "diff", opts.color)
     local index = Objects.read_index(git_dir)
+    local changed = {}
+    if opts.cached then
+        changed = staged_diff_changes(git_dir, index, opts)
+    else
     local index_modified = WorktreeState.index_modified(git_dir)
     local paths = {}
     for p in pairs(index) do
         paths[#paths + 1] = p
     end
     table.sort(paths)
-    local changed = {}
     for _, p in ipairs(paths) do
         if (not has_path_filter(opts.paths)) or opts.paths[p] then
             local entry = index[p]
@@ -300,7 +371,13 @@ function Diff.run(args, cwd)
                 changed_path = Objects.object_oid("blob", new_content) ~= entry.oid
             end
             if changed_path then
-                local change = { path = p, deleted = state == "deleted" }
+                local change = {
+                    path = p,
+                    deleted = state == "deleted",
+                    status = state == "deleted" and "D" or "M",
+                    old_entry = entry,
+                    new_entry = state == "deleted" and nil or entry,
+                }
                 if not opts.name_only and not opts.name_status then
                     local old_kind, old_content = Objects.read_loose(git_dir, entry.oid)
                     if old_kind ~= "blob" then
@@ -313,6 +390,7 @@ function Diff.run(args, cwd)
             end
         end
     end
+    end
     if opts.name_only then
         for _, change in ipairs(changed) do
             print(change.path)
@@ -321,29 +399,44 @@ function Diff.run(args, cwd)
     end
     if opts.name_status then
         for _, change in ipairs(changed) do
-            print((change.deleted and "D" or "M") .. "\t" .. change.path)
+            print((change.status or (change.deleted and "D" or "M")) .. "\t" .. change.path)
         end
         return
     end
     if opts.stat then
         local files, insertions, deletions = 0, 0, 0
+        local width = 0
+        for _, change in ipairs(changed) do
+            width = math.max(width, #change.path)
+        end
         for _, change in ipairs(changed) do
             local old_count = #Text.content_lines(change.old_content)
             local new_count = #Text.content_lines(change.new_content)
-            local plus = math.max(new_count, 0)
-            local minus = math.max(old_count, 0)
-            print(string.format(" %s | %d %s%s", change.path, plus + minus, string.rep("+", plus), string.rep("-", minus)))
+            local plus = change.status == "D" and 0 or math.max(new_count, 0)
+            local minus = change.status == "A" and 0 or math.max(old_count, 0)
+            print(string.format(" %-" .. tostring(width) .. "s | %d %s%s", change.path, plus + minus, string.rep("+", plus), string.rep("-", minus)))
             files = files + 1
             insertions = insertions + plus
             deletions = deletions + minus
         end
         if files > 0 then
-            print(string.format(" %d file changed, %d insertion(+), %d deletion(-)", files, insertions, deletions))
+            local file_word = files == 1 and "file changed" or "files changed"
+            local insertion_word = insertions == 1 and "insertion(+)" or "insertions(+)"
+            local deletion_word = deletions == 1 and "deletion(-)" or "deletions(-)"
+            print(string.format(" %d %s, %d %s, %d %s", files, file_word, insertions, insertion_word, deletions, deletion_word))
         end
         return
     end
     for _, change in ipairs(changed) do
-        print_file_diff_with_opts(change.path, change.old_content, change.new_content, opts)
+        print_file_diff_with_opts(
+            change.path,
+            change.old_content,
+            change.new_content,
+            opts,
+            change.status,
+            change.old_entry and change.old_entry.mode,
+            change.new_entry and change.new_entry.mode
+        )
     end
 end
 
