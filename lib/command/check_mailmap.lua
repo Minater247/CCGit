@@ -1,4 +1,5 @@
 local FS = loadModule("lib.fs")
+local Mailmap = loadModule("lib.mailmap")
 local Path = loadModule("lib.path")
 local Util = loadModule("lib.util")
 
@@ -22,26 +23,6 @@ local function format_contact(name, email)
         return name .. " <" .. email .. ">"
     end
     return "<" .. email .. ">"
-end
-
-local function read_mailmap_file(path, maps)
-    if not FS.exists(path) then
-        return
-    end
-    for _, line in ipairs(Util.split_lines(FS.read_file(path))) do
-        line = line:gsub("[ \t]+$", "")
-        if line ~= "" and not line:match("^#") then
-            local contacts = {}
-            for name, email in line:gmatch("([^<>]*)<([^>]+)>") do
-                contacts[#contacts + 1] = { name = name:gsub("^%s+", ""):gsub("%s+$", ""), email = email }
-            end
-            if #contacts >= 1 then
-                local canonical = contacts[1]
-                local source = contacts[#contacts]
-                maps[source.email] = { name = canonical.name ~= "" and canonical.name or nil, email = canonical.email }
-            end
-        end
-    end
 end
 
 function CheckMailmap.run(args, cwd)
@@ -72,16 +53,15 @@ function CheckMailmap.run(args, cwd)
             contacts[#contacts + 1] = line:gsub("\r$", "")
         end
     end
-    local maps = {}
+    local maps = Mailmap.new()
     for _, path in ipairs(map_files) do
-        read_mailmap_file(path, maps)
+        Mailmap.read_file(path, maps)
     end
     for _, contact in ipairs(contacts) do
         local name, email = parse_contact(contact)
-        if email and maps[email] then
-            print(format_contact(maps[email].name or name, maps[email].email))
-        elseif email then
-            print(format_contact(name, email))
+        if email then
+            local mapped_name, mapped_email = Mailmap.lookup(maps, name or "", email)
+            print(format_contact(mapped_name ~= "" and mapped_name or name, mapped_email))
         else
             print(contact)
         end

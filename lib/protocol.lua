@@ -21,6 +21,9 @@ function Protocol.parse_pkt_lines(data)
             break
         end
         local len = tonumber(len_hex, 16)
+        if not len or (len ~= 0 and len < 4) then
+            break
+        end
         pos = pos + 4
         if len == 0 then
             out[#out + 1] = false

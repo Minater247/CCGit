@@ -11,6 +11,7 @@ local palette = {
     diff_meta = "white",
     diff_removed = "red",
     error = "red",
+    grep_filename = "magenta",
     grep_match = "red",
     help = "white",
     staged = "green",

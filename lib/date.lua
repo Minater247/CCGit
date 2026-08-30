@@ -74,6 +74,26 @@ function Date.format_ident(epoch, zone)
         weekday, months[fields.month], fields.day, fields.hour, fields.min, fields.sec, fields.year, zone)
 end
 
+function Date.zone_offset(zone)
+    zone = zone or "+0000"
+    local sign = zone:sub(1, 1) == "-" and -1 or 1
+    return sign * (tonumber(zone:sub(2, 3)) * 3600 + tonumber(zone:sub(4, 5)) * 60)
+end
+
+function Date.format_iso(epoch, zone)
+    zone = zone or "+0000"
+    local fields = Date.from_epoch(epoch + Date.zone_offset(zone))
+    return string.format("%04d-%02d-%02d %02d:%02d:%02d %s",
+        fields.year, fields.month, fields.day, fields.hour, fields.min, fields.sec, zone)
+end
+
+function Date.format_iso_strict(epoch, zone)
+    zone = zone or "+0000"
+    local fields = Date.from_epoch(epoch + Date.zone_offset(zone))
+    return string.format("%04d-%02d-%02dT%02d:%02d:%02d%s:%s",
+        fields.year, fields.month, fields.day, fields.hour, fields.min, fields.sec, zone:sub(1, 3), zone:sub(4, 5))
+end
+
 local fixed_units = {
     second = 1, seconds = 1, sec = 1, secs = 1, s = 1,
     minute = 60, minutes = 60, min = 60, mins = 60,

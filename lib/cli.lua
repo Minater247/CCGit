@@ -7,9 +7,12 @@ function CLI.print_help()
     Help.print()
 end
 
-local function has_help_flag(args)
+local function has_help_flag(args, cmd)
     for i = 1, #args do
-        if args[i] == "-h" or args[i] == "--help" then
+        if args[i] == "--help" then
+            return true
+        end
+        if args[i] == "-h" and (cmd ~= "grep" or #args == 1) then
             return true
         end
     end
@@ -35,7 +38,7 @@ function CLI.main(argv, version)
         return 0
     end
     table.remove(argv, 1)
-    if has_help_flag(argv) then
+    if has_help_flag(argv, cmd) then
         CLI.print_help()
         return 0
     end

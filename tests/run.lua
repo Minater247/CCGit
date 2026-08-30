@@ -6583,6 +6583,279 @@ test("init implements --bare, --initial-branch and --quiet", function()
     truthy("and says why", stderr:find("unknown object format", 1, true))
 end)
 
+
+local function build_grep_fixture(name)
+    local root = tmpdir(name)
+    local repo = root .. "/ccgit"
+    local native = root .. "/git"
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    git_init_main(native)
+    local files = {
+        ["a.txt"] = "alpha one\nbeta two\nGamma three\nalpha four\n",
+        ["b.txt"] = "beta line\nnothing here\n",
+        ["sub/c.txt"] = "alpha in sub\ndeep beta\n",
+        ["multi.txt"] = "xx yy xx zz xx\nplain\n",
+        [".gitignore"] = "i.txt\n",
+    }
+    seed(repo, files)
+    seed_native(native, files)
+    I.FS.write_file(repo .. "/bin.dat", "alpha\0binary\n")
+    write_native_file(native .. "/bin.dat", "alpha\0binary\n")
+    audit_commit(repo, "one")
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m one >/dev/null")
+    I.FS.write_file(repo .. "/u.txt", "untracked alpha\n")
+    write_native_file(native .. "/u.txt", "untracked alpha\n")
+    I.FS.write_file(repo .. "/i.txt", "ignored alpha\n")
+    write_native_file(native .. "/i.txt", "ignored alpha\n")
+    return root, repo, native
+end
+
+local function quote_argv(argv)
+    local out = {}
+    for _, arg in ipairs(argv) do
+        out[#out + 1] = shell_quote(arg)
+    end
+    return table.concat(out, " ")
+end
+
+local function assert_cli_parity(label, repo, native, argv, cwd, transform)
+    local native_cwd = cwd and (native .. "/" .. cwd) or native
+    local repo_cwd = cwd and (repo .. "/" .. cwd) or repo
+    local theirs = run_native_command("git -C " .. shell_quote(native_cwd) .. " " .. quote_argv(argv))
+    local code, stdout, stderr = run_cli(repo_cwd, argv)
+    transform = transform or function(text)
+        return text
+    end
+    eq(label .. " output", transform(stdout), transform(theirs.stdout))
+    eq(label .. " exit", code, theirs.code)
+    if theirs.stderr == "" then
+        eq(label .. " stderr", stderr, "")
+    end
+end
+
+test("grep implements its matching, output and expression flags", function()
+    local _, repo, native = build_grep_fixture("grep-flags")
+
+    local cases = {
+        { "grep", "alpha" },
+        { "grep", "-n", "alpha" },
+        { "grep", "-i", "gamma" },
+        { "grep", "-v", "alpha" },
+        { "grep", "-c", "alpha" },
+        { "grep", "-l", "alpha" },
+        { "grep", "-L", "alpha" },
+        { "grep", "-h", "alpha" },
+        { "grep", "-w", "alph" },
+        { "grep", "-w", "alpha" },
+        { "grep", "-o", "al.ha" },
+        { "grep", "--column", "yy", "--", "multi.txt" },
+        { "grep", "-n", "--column", "alpha" },
+        { "grep", "-m1", "alpha" },
+        { "grep", "-A1", "alpha" },
+        { "grep", "-B1", "alpha" },
+        { "grep", "-C1", "-n", "alpha" },
+        { "grep", "--heading", "alpha" },
+        { "grep", "--break", "alpha" },
+        { "grep", "--heading", "--break", "-A1", "alpha" },
+        { "grep", "-z", "-n", "alpha" },
+        { "grep", "-a", "alpha" },
+        { "grep", "-I", "alpha" },
+        { "grep", "-e", "alpha", "-e", "beta" },
+        { "grep", "-e", "alpha", "--and", "-e", "sub" },
+        { "grep", "-e", "alpha", "--and", "--not", "-e", "sub" },
+        { "grep", "-e", "alpha", "--and", "(", "-e", "sub", "--or", "-e", "four", ")" },
+        { "grep", "--all-match", "-e", "alpha", "-e", "four" },
+        { "grep", "--and", "-e", "alpha" },
+        { "grep", "-E", "(a|b)eta" },
+        { "grep", "-F", "alpha o" },
+        { "grep", "--untracked", "alpha" },
+        { "grep", "--no-index", "alpha" },
+        { "grep", "--cached", "alpha" },
+        { "grep", "alpha", "HEAD" },
+        { "grep", "-n", "alpha", "HEAD" },
+        { "grep", "alpha", "--", "sub" },
+        { "grep", "alpha", "--", "*c.txt" },
+        { "grep", "--max-depth", "0", "alpha" },
+        { "grep", "--no-recursive", "alpha" },
+        { "grep", "-p", "four" },
+        { "grep", "-W", "four" },
+        { "grep", "zzz" },
+        { "grep", "-q", "alpha" },
+        { "grep", "-q", "zzz" },
+        { "grep", "alpha", "nosuch" },
+    }
+    for _, argv in ipairs(cases) do
+        assert_cli_parity("git " .. table.concat(argv, " "), repo, native, argv)
+    end
+
+    assert_cli_parity("grep from a subdirectory", repo, native, { "grep", "alpha" }, "sub")
+    assert_cli_parity("grep --full-name from a subdirectory", repo, native, { "grep", "--full-name", "alpha" }, "sub")
+
+    local patterns = tmpdir("grep-patterns") .. "/pats.txt"
+    write_native_file(patterns, "alpha\nbeta\n")
+    assert_cli_parity("grep -f", repo, native, { "grep", "-f", patterns })
+end)
+
+test("the regex engine matches POSIX basic and extended patterns", function()
+    local Regex = I.loadModule("lib.regex", { immediate = true })
+    local subject = tmpdir("regex-lines") .. "/lines.txt"
+    local lines = {
+        "hello world",
+        "Hello World",
+        "foo bar baz",
+        "foobar",
+        "xfooy",
+        "abc123",
+        "aaa",
+        "ab",
+        "a",
+        "the quick brown fox",
+        "[bracket] test",
+        "a.b",
+        "axb",
+        "UPPER lower",
+        "word_boundary here",
+        "123-456",
+    }
+    write_native_file(subject, table.concat(lines, "\n") .. "\n")
+
+    local function assert_same(mode, pattern)
+        local flag = mode == "ere" and "-E " or ""
+        local native = run_native_command("grep " .. flag .. "-- " .. shell_quote(pattern) .. " " .. shell_quote(subject))
+        local prog, err = Regex.compile(pattern, { mode = mode })
+        truthy("compiles " .. pattern .. " (" .. tostring(err) .. ")", prog ~= nil)
+        local matched = {}
+        for _, line in ipairs(lines) do
+            if prog:matches(line) then
+                matched[#matched + 1] = line
+            end
+        end
+        local mine = #matched > 0 and (table.concat(matched, "\n") .. "\n") or ""
+        eq("[" .. mode .. "] " .. pattern, mine, native.stdout)
+    end
+
+    for _, pattern in ipairs({
+        "foo", "foo.*bar", "^a", "o$", "a*b", "aa*", "[abc]", "[^abc]", "[a-z]*world",
+        "f\\(o\\)o", "a\\{2,3\\}", "\\(a\\)\\1", ".", "x\\|y", "[[:digit:]]\\+",
+        "test$", "^\\[", "a\\.b", "\\<word\\>", "[[:upper:]][[:lower:]]*",
+    }) do
+        assert_same("bre", pattern)
+    end
+    for _, pattern in ipairs({
+        "foo|bar", "(a|b)+", "a{2,}", "^(the|a) ", "[0-9]{3}-[0-9]{3}", "w(or)?ld",
+        "x?fooy?", "\\bword\\b", "(foo)(bar)?", "a.?b", "()", "^$", "b*", "[a-z]+ [a-z]+",
+    }) do
+        assert_same("ere", pattern)
+    end
+
+    local prog = Regex.compile("a\\|ab", { mode = "bre" })
+    local from, stop = prog:find("xxab", 1)
+    eq("leftmost match start", from, 3)
+    eq("longest match end", stop, 4)
+
+    local bad, message = Regex.compile("a[", { mode = "bre" })
+    eq("an unbalanced bracket does not compile", bad, nil)
+    truthy("and says what is wrong", message:find("Unmatched", 1, true) ~= nil)
+end)
+
+local function build_history_fixture(name)
+    local root = tmpdir(name)
+    local repo = root .. "/ccgit"
+    local native = root .. "/git"
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    git_init_main(native)
+    local function commit(path, content, message, author)
+        seed(repo, { [path] = content })
+        seed_native(native, { [path] = content })
+        local name, email = author:match("^(.-) <(.*)>$")
+        capture_print(function()
+            CCGit.add({ "." }, repo)
+            CCGit.commit(message, { cwd = repo, name = name, email = email })
+        end)
+        assert_command("git -C " .. shell_quote(native) .. " add -A")
+        assert_command("GIT_AUTHOR_NAME=" .. shell_quote(name) .. " GIT_AUTHOR_EMAIL=" .. shell_quote(email) ..
+            " GIT_COMMITTER_NAME=" .. shell_quote(name) .. " GIT_COMMITTER_EMAIL=" .. shell_quote(email) ..
+            " git -C " .. shell_quote(native) .. " commit -m " .. shell_quote(message) .. " >/dev/null")
+    end
+    commit("a.txt", "one\n", "add a\n\nSigned-off-by: Alice <alice@example.com>", "Alice Smith <alice@example.com>")
+    commit("b.txt", "one\n", "add b", "Bob Jones <bob@example.com>")
+    commit("a.txt", "two\n", "change a with a very long subject line that should wrap somewhere around here for sure",
+        "Alice Smith <alice@example.com>")
+    commit("c.txt", "one\n", "add c\ncontinued subject\n\nSigned-off-by: Carol <carol@example.com>",
+        "Alice Smith <alice+alt@example.com>")
+    return root, repo, native
+end
+
+test("shortlog groups, counts and wraps like git", function()
+    local _, repo, native = build_history_fixture("shortlog-flags")
+    local function mask(text)
+        return (text:gsub("%x%x%x%x%x%x%x+", "<oid>"))
+    end
+    for _, argv in ipairs({
+        { "shortlog", "HEAD" },
+        { "shortlog", "-s", "HEAD" },
+        { "shortlog", "-sn", "HEAD" },
+        { "shortlog", "-sne", "HEAD" },
+        { "shortlog", "-e", "HEAD" },
+        { "shortlog", "-w", "HEAD" },
+        { "shortlog", "-w30", "HEAD" },
+        { "shortlog", "-w40,2,4", "HEAD" },
+        { "shortlog", "-s", "--group=committer", "HEAD" },
+        { "shortlog", "-s", "--group=trailer:signed-off-by", "HEAD" },
+        { "shortlog", "-s", "--group=format:%an <%ae>", "HEAD" },
+        { "shortlog", "--format=%h %s", "HEAD" },
+        { "shortlog", "-s", "HEAD~2..HEAD" },
+        { "shortlog", "-s", "^HEAD~2", "HEAD" },
+        { "shortlog", "-s", "-1", "HEAD" },
+        { "shortlog", "-s", "--author=Alice", "HEAD" },
+        { "shortlog", "-s", "--grep=add", "HEAD" },
+        { "shortlog", "-s", "HEAD", "--", "a.txt" },
+        { "shortlog", "-s", "--all" },
+    }) do
+        assert_cli_parity("git " .. table.concat(argv, " "), repo, native, argv, nil, mask)
+    end
+
+    seed(repo, { [".mailmap"] = "Alice Real <alice@example.com>\n" })
+    seed_native(native, { [".mailmap"] = "Alice Real <alice@example.com>\n" })
+    assert_cli_parity("shortlog honours .mailmap", repo, native, { "shortlog", "-sne", "HEAD" })
+end)
+
+test("rev-list walks ranges, filters and formats like git", function()
+    local _, repo, native = build_history_fixture("rev-list-flags")
+    local function mask(text)
+        return (text:gsub("%x%x%x%x%x%x%x+", "<oid>"))
+    end
+    for _, argv in ipairs({
+        { "rev-list", "--count", "HEAD" },
+        { "rev-list", "--count", "HEAD~2..HEAD" },
+        { "rev-list", "--count", "^HEAD~2", "HEAD" },
+        { "rev-list", "--count", "--all" },
+        { "rev-list", "--count", "--author=Alice", "HEAD" },
+        { "rev-list", "--count", "--grep=add", "HEAD" },
+        { "rev-list", "--count", "--no-merges", "HEAD" },
+        { "rev-list", "--count", "--skip=2", "HEAD" },
+        { "rev-list", "--count", "HEAD", "--", "a.txt" },
+        { "rev-list", "--pretty=oneline", "HEAD" },
+        { "rev-list", "--format=%s", "HEAD" },
+        { "rev-list", "--abbrev-commit", "HEAD" },
+        { "rev-list", "--parents", "HEAD" },
+        { "rev-list", "--children", "HEAD" },
+        { "rev-list", "--reverse", "--pretty=oneline", "HEAD" },
+        { "rev-list", "--max-count=1", "--pretty=oneline", "HEAD" },
+        { "rev-list", "--no-walk", "--pretty=oneline", "HEAD" },
+    }) do
+        assert_cli_parity("git " .. table.concat(argv, " "), repo, native, argv, nil, mask)
+    end
+
+    local mine = run_cli(repo, { "rev-list", "HEAD" })
+    eq("rev-list exits zero", mine, 0)
+end)
+
 print(string.format("Summary: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)
