@@ -209,13 +209,20 @@ function Repo.clone(url, dest, opts)
         ["Accept"] = "application/x-git-upload-pack-result",
     }))
     local pack = Protocol.parse_sideband(response, progress)
-    local entries = Decode.index_pack(pack, progress)
+    local entries = Decode.index_pack(pack, progress, { keep_content = true })
+    local decoded_objects = {}
+    for _, entry in ipairs(entries) do
+        if entry.content then
+            decoded_objects[entry.oid] = { kind = entry.kind, content = entry.content }
+        end
+    end
 
     local git_dir = Repo.init_repo(dest)
     write_config(git_dir, clean_url)
-    Objects.write_pack_entries_loose(git_dir, pack, entries, progress)
+    Objects.write_pack(git_dir, pack, entries, progress)
     Objects.assert_checkout_safe(dest, selected_oid)
     local branch_name = selected_ref:match("^refs/heads/(.+)$") or "main"
+    Objects.checkout_commit(dest, selected_oid, progress, { prechecked = true, objects = decoded_objects })
     FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. branch_name .. "\n")
     for ref, oid in pairs(refs) do
         if ref:match("^refs/heads/") then
@@ -228,23 +235,36 @@ function Repo.clone(url, dest, opts)
     end
     write_ref(git_dir, "refs/heads/" .. branch_name, selected_oid, "clone: from " .. clean_url)
     append_reflog(git_dir, "HEAD", zero_oid(), selected_oid, "clone: from " .. clean_url)
-
-    Objects.checkout_commit(dest, selected_oid, progress, { prechecked = true })
     return { path = dest, head = selected_oid, branch = branch_name, objects = #entries }
 end
 
-function Repo.init(path)
+function Repo.init(path, opts)
+    opts = opts or {}
     path = resolve_local_path(path or ".")
-    local _, existed = Repo.init_repo(path)
-    if existed then
-        print("Reinitialized existing Git repository in " .. FS.path_join(path, ".git") .. "/")
-    else
-        print("Initialized empty Git repository in " .. FS.path_join(path, ".git") .. "/")
+    local git_dir = opts.bare and path or FS.path_join(path, ".git")
+    local existed = FS.exists(FS.path_join(git_dir, "HEAD"))
+    FS.ensure_dir(path)
+    FS.ensure_dir(FS.path_join(git_dir, "objects"))
+    FS.ensure_dir(FS.path_join(git_dir, "refs", "heads"))
+    FS.ensure_dir(FS.path_join(git_dir, "refs", "tags"))
+    if not existed then
+        FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. (opts.initial_branch or "main") .. "\n")
     end
+    if opts.bare and not existed then
+        ConfigStore.set_path(FS.path_join(git_dir, "config"), "core.bare", "true", {})
+    end
+    if opts.shared and not existed then
+        ConfigStore.set_path(FS.path_join(git_dir, "config"), "core.sharedRepository", opts.shared, {})
+    end
+    if not opts.quiet then
+        local where = opts.bare and (git_dir .. "/") or (FS.path_join(path, ".git") .. "/")
+        print((existed and "Reinitialized existing" or "Initialized empty") .. " Git repository in " .. where)
+    end
+    return git_dir
 end
 
-function Repo.init_db(path)
-    Repo.init(path)
+function Repo.init_db(path, opts)
+    Repo.init(path, opts)
 end
 
 Repo.ls_remote = LsRemote.run
@@ -269,7 +289,9 @@ function Repo.fetch(args, cwd, opts)
     if not opts.quiet then
         print("From " .. normalized_url)
     end
-    Objects.write_pack_entries_loose(git_dir, pack, entries, opts.progress)
+    if #pack > 0 then
+        Objects.write_pack(git_dir, pack, entries, opts.progress)
+    end
     for ref, oid in pairs(refs) do
         if ref:match("^refs/heads/") then
             local branch = ref:match("^refs/heads/(.+)$")
@@ -302,9 +324,20 @@ function Repo.pull(args, cwd, opts)
     if not oid then
         error("no remote ref for " .. remote_name .. "/" .. branch)
     end
+    local head = read_ref(git_dir, "refs/heads/" .. branch) or head_oid(git_dir)
+    if head and head ~= "" then
+        if head == oid or History.is_ancestor(git_dir, oid, head) then
+            print("Already up to date.")
+            return
+        end
+        if not History.is_ancestor(git_dir, head, oid) then
+            error("hint: You have divergent branches and need to specify how to reconcile them.\n" ..
+                "fatal: Need to specify how to reconcile divergent branches.", 0)
+        end
+    end
     Objects.assert_checkout_safe(repo, oid)
-    update_head(git_dir, oid, "pull " .. remote_name .. ": Fast-forward")
     Objects.checkout_commit(repo, oid, nil, { prechecked = true })
+    update_head(git_dir, oid, "pull " .. remote_name .. ": Fast-forward")
     print("Fast-forward")
 end
 

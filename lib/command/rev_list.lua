@@ -23,7 +23,7 @@ function RevList.run(args, cwd)
         elseif arg:match("^%-%-max%-count=") then
             limit = tonumber(arg:match("=(%d+)$"))
         elseif arg:sub(1, 1) ~= "-" then
-            starts[#starts + 1] = Revision.resolve(git_dir, arg)
+            starts[#starts + 1] = Revision.resolve_commit(git_dir, arg)
         end
         i = i + 1
     end
@@ -33,7 +33,7 @@ function RevList.run(args, cwd)
         end
     end
     if #starts == 0 then
-        starts[1] = Revision.resolve(git_dir, "HEAD")
+        starts[1] = Revision.resolve_commit(git_dir, "HEAD")
     end
     local seen = {}
     local shown = 0

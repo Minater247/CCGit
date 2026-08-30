@@ -44,6 +44,24 @@ function Path.relpath(from, to)
     error("path is outside repository: " .. tostring(to))
 end
 
+function Path.resolve_inside(root, path)
+    local normalized_root = Util.normalize_path(root)
+    local joined = tostring(path or "")
+    if joined:sub(1, 1) ~= "/" then
+        joined = FS.path_join(normalized_root, joined)
+    end
+    local resolved = Util.normalize_path(joined)
+    if resolved ~= normalized_root and resolved:sub(1, #normalized_root + 1) ~= normalized_root .. "/" then
+        error("fatal: '" .. tostring(path) .. "' is outside repository at '" .. normalized_root .. "'", 0)
+    end
+    return resolved
+end
+
+function Path.assert_inside(root, path)
+    Path.resolve_inside(root, path)
+    return path
+end
+
 function Path.find_repo(start)
     start = Path.resolve_local(start or ".")
     if start == "" then

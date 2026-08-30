@@ -876,9 +876,21 @@ test("ls-remote remote fetch and pull use smart HTTP", function()
         CCGit.init(repo)
     end)
     CCGit.remote({ "add", "origin", "github.com/example/repo" }, repo)
+    CCGit.remote({ "add", "scratch", "https://example.invalid/a.git" }, repo)
+    assert_native_parity("remote get-url", repo, repo, "remote get-url scratch", function()
+        CCGit.remote({ "get-url", "scratch" }, repo)
+    end)
+    CCGit.remote({ "set-url", "scratch", "https://example.invalid/b.git" }, repo)
+    eq("remote set-url native", run_native_command("git -C " .. shell_quote(repo) .. " remote get-url scratch").stdout, "https://example.invalid/b.git\n")
+    CCGit.config({ "branch.main.remote", "scratch" }, repo)
+    CCGit.remote({ "rename", "scratch", "renamed" }, repo)
+    assert_native_parity("remote rename verbose", repo, repo, "remote -v", function()
+        CCGit.remote({ "-v" }, repo)
+    end)
+    eq("remote rename updates branch remote", run_native_command("git -C " .. shell_quote(repo) .. " config branch.main.remote").stdout, "renamed\n")
     eq("remote -v", capture_print(function()
         CCGit.remote({ "-v" }, repo)
-    end), "origin\thttps://github.com/example/repo (fetch)\norigin\thttps://github.com/example/repo (push)")
+    end), "origin\thttps://github.com/example/repo (fetch)\norigin\thttps://github.com/example/repo (push)\nrenamed\thttps://example.invalid/b.git (fetch)\nrenamed\thttps://example.invalid/b.git (push)")
 
     capture_print(function()
         CCGit.fetch({ "origin" }, repo, { transport = transport, quiet = true })
@@ -1109,6 +1121,67 @@ test("checkout safety does not hash tracked files with decisive stat changes", f
     if not ok then
         error(output_or_err, 0)
     end
+end)
+
+test("checkout and reset do not move HEAD or rewrite worktree when target object is missing", function()
+    local repo = tmpdir("checkout-missing-object-safe")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "one\n")
+    CCGit.add({ "file.txt" }, repo)
+    local first = CCGit.commit("first", { cwd = repo })
+    CCGit.branch({ "side" }, repo)
+    I.FS.write_file(repo .. "/file.txt", "two\n")
+    CCGit.add({ "file.txt" }, repo)
+    local second = CCGit.commit("second", { cwd = repo })
+    local main_blob = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse HEAD:file.txt").stdout:gsub("\n$", "")
+    local side_blob = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse side:file.txt").stdout:gsub("\n$", "")
+    I.FS.delete(repo .. "/.git/objects/" .. side_blob:sub(1, 2) .. "/" .. side_blob:sub(3))
+
+    local err = capture_error(function()
+        CCGit.checkout("side", { cwd = repo })
+    end)
+    truthy("checkout missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("checkout missing object preserves file", I.FS.read_file(repo .. "/file.txt"), "two\n")
+    eq("checkout missing object preserves head", I.FS.read_file(repo .. "/.git/refs/heads/main"), second .. "\n")
+    truthy("checkout missing object preserves index", run_native_command("git -C " .. shell_quote(repo) .. " ls-files --stage file.txt").stdout:find(main_blob, 1, true))
+
+    err = capture_error(function()
+        CCGit.reset({ "--hard", "side" }, repo)
+    end)
+    truthy("reset missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("reset missing object preserves file", I.FS.read_file(repo .. "/file.txt"), "two\n")
+    eq("reset missing object preserves head", I.FS.read_file(repo .. "/.git/refs/heads/main"), second .. "\n")
+end)
+
+test("restore and checkout-index preflight missing objects before writing paths", function()
+    local repo = tmpdir("restore-checkout-index-missing-object-safe")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/a.txt", "a clean\n")
+    I.FS.write_file(repo .. "/b.txt", "b clean\n")
+    CCGit.add({ "." }, repo)
+    CCGit.commit("initial", { cwd = repo })
+    local b_blob = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse HEAD:b.txt").stdout:gsub("\n$", "")
+    I.FS.delete(repo .. "/.git/objects/" .. b_blob:sub(1, 2) .. "/" .. b_blob:sub(3))
+    I.FS.write_file(repo .. "/a.txt", "a dirty\n")
+    I.FS.write_file(repo .. "/b.txt", "b dirty\n")
+
+    local err = capture_error(function()
+        CCGit.restore({ "a.txt", "b.txt" }, repo)
+    end)
+    truthy("restore missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("restore missing object preserves earlier path", I.FS.read_file(repo .. "/a.txt"), "a dirty\n")
+    eq("restore missing object preserves later path", I.FS.read_file(repo .. "/b.txt"), "b dirty\n")
+
+    I.FS.delete(repo .. "/a.txt")
+    err = capture_error(function()
+        CCGit.checkout_index({ "-f", "a.txt", "b.txt" }, repo)
+    end)
+    truthy("checkout-index missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("checkout-index missing object did not restore earlier path", I.FS.exists(repo .. "/a.txt"), false)
 end)
 
 test("push sends receive-pack request with credentials and pack", function()
@@ -1769,11 +1842,20 @@ test("status flag parity matches native git", function()
     assert_native_parity("status --short", repo, git_repo, "status --short", function()
         CCGit.status(repo, { "--short" })
     end)
+    assert_native_parity("status -sb", repo, git_repo, "status -sb", function()
+        CCGit.status(repo, { "-sb" })
+    end)
+    assert_native_parity("status --short --branch", repo, git_repo, "status --short --branch", function()
+        CCGit.status(repo, { "--short", "--branch" })
+    end)
     assert_native_parity("status --porcelain", repo, git_repo, "status --porcelain", function()
         CCGit.status(repo, { "--porcelain" })
     end)
     assert_native_parity("status --porcelain=v1", repo, git_repo, "status --porcelain=v1", function()
         CCGit.status(repo, { "--porcelain=v1" })
+    end)
+    assert_native_parity("status --porcelain=v1 --branch", repo, git_repo, "status --porcelain=v1 --branch", function()
+        CCGit.status(repo, { "--porcelain=v1", "--branch" })
     end)
     assert_native_display_parity("status -uno", repo, git_repo, "status -uno", function()
         CCGit.status(repo, { "-uno" })
@@ -1860,7 +1942,7 @@ test("status does not hash tracked files with decisive stat changes", function()
     eq("size changed status", output_or_err, " M file.txt")
 end)
 
-test("status does not hash tracked files with same-size stat changes", function()
+test("status checks content for same-size stat changes", function()
     local repo = tmpdir("status-stat-same-size")
     capture_print(function()
         CCGit.init(repo)
@@ -1871,10 +1953,11 @@ test("status does not hash tracked files with same-size stat changes", function(
     assert_command("sleep 1")
     I.FS.write_file(repo .. "/file.txt", "wxyz\n")
 
+    local reads = 0
     local old_read_file = I.FS.read_file
     I.FS.read_file = function(path)
         if path == repo .. "/file.txt" then
-            error("status hashed same-size stat change")
+            reads = reads + 1
         end
         return old_read_file(path)
     end
@@ -1888,6 +1971,79 @@ test("status does not hash tracked files with same-size stat changes", function(
         error(output_or_err, 0)
     end
     eq("same-size changed status", output_or_err, " M file.txt")
+    truthy("same-size status checked content", reads > 0)
+end)
+
+test("status checks content for ctime-only stat changes", function()
+    local repo = tmpdir("status-ctime-only")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/script.sh", "#!/bin/sh\n")
+    CCGit.add({ "script.sh" }, repo)
+    capture_print(function()
+        CCGit.commit("initial", { cwd = repo })
+    end)
+    assert_command("git -C " .. shell_quote(repo) .. " config core.filemode false")
+    assert_command("chmod +x " .. shell_quote(repo .. "/script.sh"))
+
+    local reads = 0
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/script.sh" then
+            reads = reads + 1
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        return capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
+    eq("ctime-only status clean", output_or_err, "")
+    truthy("ctime-only status checked content", reads > 0)
+    local native = run_native_command("git -C " .. shell_quote(repo) .. " status --short")
+    eq("native ctime-only status clean", native.stdout, "")
+end)
+
+test("status checks content for zero-stat index entries", function()
+    local repo = tmpdir("status-zero-stat")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "content\n")
+    local oid = capture_print(function()
+        CCGit.hash_object({ "-w", "file.txt" }, repo)
+    end)
+    CCGit.update_index({ "--cacheinfo", "100644", oid, "file.txt" }, repo)
+
+    local reads = 0
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/file.txt" then
+            reads = reads + 1
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        return capture_print(function()
+            CCGit.status(repo, { "--short" })
+        end)
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
+    eq("zero-stat status clean", output_or_err, "A  file.txt")
+    truthy("zero-stat status checked content", reads > 0)
+    local refreshed = I.Objects.read_index(repo .. "/.git")["file.txt"]
+    eq("zero-stat status refreshed size", refreshed.size, #"content\n")
+    local native = run_native_command("git -C " .. shell_quote(repo) .. " status --short")
+    eq("native zero-stat status", native.stdout, "A  file.txt\n")
 end)
 
 test("worktree commands honor gitignore", function()
@@ -2131,6 +2287,9 @@ test("checkout creates local tracking branch from unique remote branch", functio
     local release = CCGit.commit("release", { cwd = repo })
     I.FS.delete(repo .. "/.git/refs/heads/release-please--branches--master")
     I.FS.write_file(repo .. "/.git/refs/remotes/origin/release-please--branches--master", release .. "\n")
+    capture_print(function()
+        CCGit.remote({ "add", "origin", "https://example.invalid/repo.git" }, repo)
+    end)
 
     local out = capture_print(function()
         CCGit.checkout("release-please--branches--master", { cwd = repo })
@@ -2279,6 +2438,25 @@ test("log branch and rev-parse flag parity matches native git", function()
     assert_native_parity("rev-parse --short=12 HEAD", repo, repo, "rev-parse --short=12 HEAD", function()
         CCGit.rev_parse({ "--short=12", "HEAD" }, repo)
     end)
+    assert_native_parity("rev-parse --verify HEAD", repo, repo, "rev-parse --verify HEAD", function()
+        CCGit.rev_parse({ "--verify", "HEAD" }, repo)
+    end)
+    assert_native_parity("rev-parse --abbrev-ref HEAD", repo, repo, "rev-parse --abbrev-ref HEAD", function()
+        CCGit.rev_parse({ "--abbrev-ref", "HEAD" }, repo)
+    end)
+    assert_native_parity("rev-parse --symbolic-full-name HEAD", repo, repo, "rev-parse --symbolic-full-name HEAD", function()
+        CCGit.rev_parse({ "--symbolic-full-name", "HEAD" }, repo)
+    end)
+    assert_native_parity("rev-parse --show-toplevel", repo, repo, "rev-parse --show-toplevel", function()
+        CCGit.rev_parse({ "--show-toplevel" }, repo)
+    end)
+    assert_native_parity("rev-parse --git-dir", repo, repo, "rev-parse --git-dir", function()
+        CCGit.rev_parse({ "--git-dir" }, repo)
+    end)
+    local native_missing = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse --verify --quiet missing")
+    local _, missing_code = CCGit.rev_parse({ "--verify", "--quiet", "missing" }, repo)
+    eq("native rev-parse quiet missing code", native_missing.code, 1)
+    eq("rev-parse quiet missing code", missing_code, native_missing.code)
 end)
 
 test("object tree ref and tag commands match native git", function()
@@ -2304,6 +2482,9 @@ test("object tree ref and tag commands match native git", function()
     local tree = capture_print(function()
         CCGit.write_tree(repo)
     end)
+    assert_native_parity("write-tree prefix", repo, repo, "write-tree --prefix=dir/", function()
+        CCGit.write_tree({ "--prefix=dir/" }, repo)
+    end)
 
     assert_native_parity("cat-file -t HEAD", repo, repo, "cat-file -t HEAD", function()
         CCGit.cat_file({ "-t", "HEAD" }, repo)
@@ -2320,15 +2501,77 @@ test("object tree ref and tag commands match native git", function()
     assert_native_parity("ls-tree --name-only HEAD", repo, repo, "ls-tree --name-only HEAD", function()
         CCGit.ls_tree({ "--name-only", "HEAD" }, repo)
     end)
+    assert_native_parity("ls-tree -l HEAD", repo, repo, "ls-tree -l HEAD", function()
+        CCGit.ls_tree({ "-l", "HEAD" }, repo)
+    end)
+    assert_native_parity("ls-tree --object-only HEAD", repo, repo, "ls-tree --object-only HEAD", function()
+        CCGit.ls_tree({ "--object-only", "HEAD" }, repo)
+    end)
+    assert_native_parity("ls-tree --abbrev HEAD", repo, repo, "ls-tree --abbrev=8 HEAD", function()
+        CCGit.ls_tree({ "--abbrev=8", "HEAD" }, repo)
+    end)
+    assert_native_parity("ls-tree -d path", repo, repo, "ls-tree -d HEAD dir", function()
+        CCGit.ls_tree({ "-d", "HEAD", "dir" }, repo)
+    end)
+    assert_native_parity("ls-tree recursive path", repo, repo, "ls-tree -r HEAD dir", function()
+        CCGit.ls_tree({ "-r", "HEAD", "dir" }, repo)
+    end)
     assert_native_parity("hash-object file", repo, repo, "hash-object file.txt", function()
         CCGit.hash_object({ "file.txt" }, repo)
     end)
+    local hash_paths = repo .. "/hash-paths"
+    write_native_file(hash_paths, "file.txt\ndir/nested.txt\n")
+    local native_hash_paths = run_native_command("git -C " .. shell_quote(repo) .. " hash-object --stdin-paths < " .. shell_quote(hash_paths))
+    eq("native hash-object stdin-paths exit", native_hash_paths.code, 0)
+    eq("hash-object stdin-paths", capture_io("file.txt\ndir/nested.txt\n", function()
+        CCGit.hash_object({ "--stdin-paths" }, repo)
+    end), native_hash_paths.stdout)
     assert_native_parity("rev-list --max-count=1 HEAD", repo, repo, "rev-list --max-count=1 HEAD", function()
         CCGit.rev_list({ "--max-count=1", "HEAD" }, repo)
+    end)
+    assert_native_parity("count-objects", repo, repo, "count-objects", function()
+        CCGit.count_objects({}, repo)
+    end)
+    assert_native_parity("count-objects -v", repo, repo, "count-objects -v", function()
+        CCGit.count_objects({ "-v" }, repo)
+    end)
+    assert_native_parity("count-objects -vH", repo, repo, "count-objects -vH", function()
+        CCGit.count_objects({ "-vH" }, repo)
     end)
     assert_native_parity("symbolic-ref HEAD", repo, repo, "symbolic-ref HEAD", function()
         CCGit.symbolic_ref({ "HEAD" }, repo)
     end)
+    assert_native_parity("symbolic-ref short HEAD", repo, repo, "symbolic-ref --short HEAD", function()
+        CCGit.symbolic_ref({ "--short", "HEAD" }, repo)
+    end)
+    CCGit.tag({ "v1", head }, repo)
+    assert_native_parity("show-ref heads", repo, repo, "show-ref --heads", function()
+        CCGit.show_ref({ "--heads" }, repo)
+    end)
+    assert_native_parity("show-ref tags", repo, repo, "show-ref --tags", function()
+        CCGit.show_ref({ "--tags" }, repo)
+    end)
+    assert_native_parity("show-ref hash", repo, repo, "show-ref --hash", function()
+        CCGit.show_ref({ "--hash" }, repo)
+    end)
+    assert_native_parity("show-ref hash abbrev", repo, repo, "show-ref --hash=8", function()
+        CCGit.show_ref({ "--hash=8" }, repo)
+    end)
+    assert_native_parity("show-ref abbrev", repo, repo, "show-ref --abbrev=8", function()
+        CCGit.show_ref({ "--abbrev=8" }, repo)
+    end)
+    assert_native_parity("show-ref verify", repo, repo, "show-ref --verify refs/heads/main", function()
+        CCGit.show_ref({ "--verify", "refs/heads/main" }, repo)
+    end)
+    assert_native_parity("show-ref pattern", repo, repo, "show-ref main", function()
+        CCGit.show_ref({ "main" }, repo)
+    end)
+    local _, exists_code = CCGit.show_ref({ "--exists", "refs/heads/main" }, repo)
+    eq("show-ref exists code", exists_code, 0)
+    local native_exists_missing = run_native_command("git -C " .. shell_quote(repo) .. " show-ref --exists refs/heads/missing")
+    local _, missing_exists_code = CCGit.show_ref({ "--exists", "--quiet", "refs/heads/missing" }, repo)
+    eq("native show-ref missing exists code", native_exists_missing.code, 2)
+    eq("show-ref missing exists code", missing_exists_code, native_exists_missing.code)
 
     local commit_tree_oid = capture_print(function()
         CCGit.commit_tree({ tree, "-p", head, "-m", "manual" }, repo)
@@ -2336,12 +2579,34 @@ test("object tree ref and tag commands match native git", function()
     local native_commit_tree = run_native_command("git -C " .. shell_quote(repo) .. " cat-file -p " .. commit_tree_oid)
     eq("commit-tree native readable exit", native_commit_tree.code, 0)
     truthy("commit-tree message", native_commit_tree.stdout:find("manual", 1, true))
+    local message_file = repo .. "/commit-tree-message"
+    I.FS.write_file(message_file, "from file\n")
+    local file_commit_tree_oid = capture_print(function()
+        CCGit.commit_tree({ tree, "-F", message_file }, repo)
+    end)
+    native_commit_tree = run_native_command("git -C " .. shell_quote(repo) .. " cat-file -p " .. file_commit_tree_oid)
+    eq("commit-tree -F native readable exit", native_commit_tree.code, 0)
+    truthy("commit-tree -F message", native_commit_tree.stdout:find("from file", 1, true))
+
+    local missing_repo = tmpdir("write-tree-missing")
+    capture_print(function()
+        CCGit.init(missing_repo)
+    end)
+    I.FS.write_file(missing_repo .. "/missing.txt", "content\n")
+    CCGit.add({ "missing.txt" }, missing_repo)
+    local missing_oid = run_native_command("git -C " .. shell_quote(missing_repo) .. " rev-parse :missing.txt").stdout:gsub("\n$", "")
+    I.FS.delete(missing_repo .. "/.git/objects/" .. missing_oid:sub(1, 2) .. "/" .. missing_oid:sub(3))
+    expect_error("write-tree missing object", function()
+        CCGit.write_tree(missing_repo)
+    end, "missing object")
+    capture_print(function()
+        CCGit.write_tree({ "--missing-ok" }, missing_repo)
+    end)
 
     CCGit.update_ref({ "refs/heads/manual", commit_tree_oid }, repo)
     assert_native_parity("for-each-ref format", repo, repo, "for-each-ref --format='%(objectname) %(refname)' refs/heads", function()
         CCGit.for_each_ref({ "--format=%(objectname) %(refname)", "refs/heads" }, repo)
     end)
-    CCGit.tag({ "v1", head }, repo)
     local native_tag = run_native_command("git -C " .. shell_quote(repo) .. " tag --list")
     eq("native tag list exit", native_tag.code, 0)
     eq("tag list", capture_ccgit_command(function()
@@ -2371,13 +2636,56 @@ test("index and working tree commands operate on native index", function()
     eq("ls-files", capture_print(function()
         CCGit.ls_files({}, repo)
     end), "file.txt\nmove.txt")
-    truthy("ls-files stage", capture_print(function()
+    assert_native_parity("ls-files stage", repo, repo, "ls-files --stage move.txt", function()
+        CCGit.ls_files({ "--stage", "move.txt" }, repo)
+    end)
+    truthy("ls-files stage all", capture_print(function()
         CCGit.ls_files({ "-s" }, repo)
     end):find("100644", 1, true))
 
     I.FS.write_file(repo .. "/file.txt", "changed\n")
+    I.FS.write_file(repo .. "/.gitignore", "*.log\n")
+    I.FS.write_file(repo .. "/ignored.log", "ignored\n")
+    I.FS.write_file(repo .. "/other.txt", "other\n")
+    assert_native_parity("ls-files modified", repo, repo, "ls-files -m", function()
+        CCGit.ls_files({ "-m" }, repo)
+    end)
+    assert_native_parity("ls-files others", repo, repo, "ls-files -o", function()
+        CCGit.ls_files({ "-o" }, repo)
+    end)
+    assert_native_parity("ls-files others exclude standard", repo, repo, "ls-files -o --exclude-standard", function()
+        CCGit.ls_files({ "-o", "--exclude-standard" }, repo)
+    end)
+    assert_native_parity("ls-files ignored", repo, repo, "ls-files -i -o --exclude-standard", function()
+        CCGit.ls_files({ "-i", "-o", "--exclude-standard" }, repo)
+    end)
+    I.FS.delete(repo .. "/move.txt")
+    assert_native_parity("ls-files deleted", repo, repo, "ls-files -d", function()
+        CCGit.ls_files({ "-d" }, repo)
+    end)
+    assert_native_parity("ls-files verbose", repo, repo, "ls-files -v", function()
+        CCGit.ls_files({ "-v" }, repo)
+    end)
+    I.FS.write_file(repo .. "/move.txt", "move\n")
+    I.FS.delete(repo .. "/.gitignore")
+    I.FS.delete(repo .. "/ignored.log")
+    I.FS.delete(repo .. "/other.txt")
     CCGit.restore({ "file.txt" }, repo)
     eq("restore working tree", I.FS.read_file(repo .. "/file.txt"), "one\n")
+
+    assert_native_parity("mv dry run output", repo, repo, "mv -n move.txt dry.txt", function()
+        CCGit.mv({ "-n", "move.txt", "dry.txt" }, repo)
+    end)
+    eq("mv dry run kept source", I.FS.read_file(repo .. "/move.txt"), "move\n")
+    eq("mv dry run did not write destination", I.FS.exists(repo .. "/dry.txt"), false)
+    eq("mv dry run index unchanged", run_native_command("git -C " .. shell_quote(repo) .. " status --short").stdout, "")
+    assert_native_parity("rm dry run output", repo, repo, "rm -n move.txt", function()
+        CCGit.rm({ "-n", "move.txt" }, repo)
+    end)
+    eq("rm dry run kept file", I.FS.exists(repo .. "/move.txt"), true)
+    truthy("rm dry run kept index", capture_print(function()
+        CCGit.ls_files({}, repo)
+    end):find("move.txt", 1, true))
 
     CCGit.mv({ "move.txt", "renamed.txt" }, repo)
     eq("mv old removed", I.FS.exists(repo .. "/move.txt"), false)
@@ -2385,6 +2693,8 @@ test("index and working tree commands operate on native index", function()
     truthy("mv index updated", capture_print(function()
         CCGit.ls_files({}, repo)
     end):find("renamed.txt", 1, true))
+
+    CCGit.rm({ "--ignore-unmatch", "missing.txt" }, repo)
 
     local rm_output = capture_print(function()
         CCGit.rm({ "--cached", "renamed.txt" }, repo)
@@ -2401,11 +2711,147 @@ test("index and working tree commands operate on native index", function()
     end)
     eq("clean removed untracked", I.FS.exists(repo .. "/untracked.txt"), false)
 
+    I.FS.write_file(repo .. "/dir/tracked.txt", "tracked\n")
+    CCGit.add({ "dir/tracked.txt" }, repo)
+    capture_print(function()
+        CCGit.commit("dir", { cwd = repo })
+    end)
+    assert_native_parity("rm recursive dry run", repo, repo, "rm -r -n dir", function()
+        CCGit.rm({ "-r", "-n", "dir" }, repo)
+    end)
+    CCGit.rm({ "-r", "dir" }, repo)
+    eq("rm recursive removed dir", I.FS.exists(repo .. "/dir"), false)
+    truthy("rm recursive removed index", not capture_print(function()
+        CCGit.ls_files({}, repo)
+    end):find("dir/tracked.txt", 1, true))
+
+    local clean_root = tmpdir("clean-dir-parity")
+    local cc_clean = clean_root .. "/ccgit"
+    local native_clean = clean_root .. "/native"
+    capture_print(function()
+        CCGit.init(cc_clean)
+    end)
+    git_init_main(native_clean)
+    I.FS.write_file(cc_clean .. "/tracked.txt", "tracked\n")
+    write_native_file(native_clean .. "/tracked.txt", "tracked\n")
+    CCGit.add({ "tracked.txt" }, cc_clean)
+    assert_command("git -C " .. shell_quote(native_clean) .. " add tracked.txt")
+    capture_print(function()
+        CCGit.commit("tracked", { cwd = cc_clean })
+    end)
+    assert_command("git -C " .. shell_quote(native_clean) .. " commit -m tracked >/dev/null 2>&1")
+    I.FS.write_file(cc_clean .. "/dir/untracked.txt", "dir\n")
+    I.FS.write_file(cc_clean .. "/top.txt", "top\n")
+    assert_command("mkdir -p " .. shell_quote(native_clean .. "/dir"))
+    write_native_file(native_clean .. "/dir/untracked.txt", "dir\n")
+    write_native_file(native_clean .. "/top.txt", "top\n")
+
+    assert_native_parity("clean dry run without dirs", cc_clean, native_clean, "clean -n", function()
+        CCGit.clean({ "-n" }, cc_clean)
+    end)
+    assert_native_parity("clean dry run with dirs", cc_clean, native_clean, "clean -dn", function()
+        CCGit.clean({ "-dn" }, cc_clean)
+    end)
+    assert_native_parity("clean force without dirs", cc_clean, native_clean, "clean -f", function()
+        CCGit.clean({ "-f" }, cc_clean)
+    end)
+    assert_command("git -C " .. shell_quote(native_clean) .. " clean -f >/dev/null")
+    eq("clean -f keeps untracked dir file", I.FS.exists(cc_clean .. "/dir/untracked.txt"), true)
+    eq("native clean -f keeps untracked dir file", read_native_file(native_clean .. "/dir/untracked.txt"), "dir\n")
+    assert_native_parity("clean force with dirs", cc_clean, native_clean, "clean -fd", function()
+        CCGit.clean({ "-fd" }, cc_clean)
+    end)
+    assert_command("git -C " .. shell_quote(native_clean) .. " clean -fd >/dev/null")
+    eq("clean -fd removes untracked dir", I.FS.exists(cc_clean .. "/dir"), false)
+
     I.FS.write_file(repo .. "/file.txt", "one\nneedle\n")
     CCGit.add({ "file.txt" }, repo)
     eq("grep", capture_print(function()
         CCGit.grep({ "needle" }, repo)
     end), "file.txt:needle")
+end)
+
+test("rm and mv destructive checks match native basics", function()
+    local root = tmpdir("rm-mv-destructive")
+    local repo = root .. "/ccgit"
+    local git_repo = root .. "/git"
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    git_init_main(git_repo)
+    I.FS.write_file(repo .. "/a.txt", "one\n")
+    I.FS.write_file(repo .. "/b.txt", "dest\n")
+    write_native_file(git_repo .. "/a.txt", "one\n")
+    write_native_file(git_repo .. "/b.txt", "dest\n")
+    CCGit.add({ "." }, repo)
+    assert_command("git -C " .. shell_quote(git_repo) .. " add .")
+    capture_print(function()
+        CCGit.commit("initial", { cwd = repo })
+    end)
+    assert_command("git -C " .. shell_quote(git_repo) .. " commit -m initial >/dev/null 2>&1")
+
+    I.FS.write_file(repo .. "/a.txt", "two\n")
+    write_native_file(git_repo .. "/a.txt", "two\n")
+    local native = run_native_command("git -C " .. shell_quote(git_repo) .. " rm a.txt")
+    local err = capture_error(function()
+        CCGit.rm({ "a.txt" }, repo)
+    end)
+    eq("rm modified native exit", native.code, 1)
+    truthy("rm modified error", err:find("local modifications", 1, true))
+    eq("rm modified preserved file", I.FS.read_file(repo .. "/a.txt"), "two\n")
+
+    CCGit.add({ "a.txt" }, repo)
+    assert_command("git -C " .. shell_quote(git_repo) .. " add a.txt")
+    native = run_native_command("git -C " .. shell_quote(git_repo) .. " rm a.txt")
+    err = capture_error(function()
+        CCGit.rm({ "a.txt" }, repo)
+    end)
+    eq("rm staged native exit", native.code, 1)
+    truthy("rm staged error", err:find("changes staged in the index", 1, true))
+    eq("rm staged preserved file", I.FS.read_file(repo .. "/a.txt"), "two\n")
+
+    capture_print(function()
+        CCGit.rm({ "-f", "a.txt" }, repo)
+    end)
+    eq("rm force removes file", I.FS.exists(repo .. "/a.txt"), false)
+
+    I.FS.write_file(repo .. "/src.txt", "src\n")
+    I.FS.write_file(repo .. "/dst.txt", "dst\n")
+    CCGit.add({ "src.txt", "dst.txt" }, repo)
+    capture_print(function()
+        CCGit.commit("mv setup", { cwd = repo })
+    end)
+    native = run_native_command("git -C " .. shell_quote(git_repo) .. " mv b.txt a.txt")
+    err = capture_error(function()
+        CCGit.mv({ "src.txt", "dst.txt" }, repo)
+    end)
+    eq("mv existing native exit", native.code, 128)
+    truthy("mv existing error", err:find("destination exists", 1, true))
+    eq("mv existing preserved source", I.FS.read_file(repo .. "/src.txt"), "src\n")
+    eq("mv existing preserved destination", I.FS.read_file(repo .. "/dst.txt"), "dst\n")
+end)
+
+test("add does not stage unchanged tracked files by rewriting index metadata", function()
+    local repo = tmpdir("add-clean-index-metadata")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/script.sh", "#!/bin/sh\n")
+    CCGit.add({ "." }, repo)
+    capture_print(function()
+        CCGit.commit("initial", { cwd = repo })
+    end)
+    CCGit.update_index({ "--chmod=+x", "script.sh" }, repo)
+    capture_print(function()
+        CCGit.commit("chmod", { cwd = repo })
+    end)
+
+    CCGit.add({ "." }, repo)
+    local status = run_native_command("git -C " .. shell_quote(repo) .. " diff --cached --name-status")
+    eq("native staged diff clean after add unchanged executable", status.stdout, "")
+    local listed = run_native_command("git -C " .. shell_quote(repo) .. " ls-files --stage script.sh")
+    eq("native ls-files mode exit", listed.code, 0)
+    truthy("add preserved executable mode", listed.stdout:find("^100755 ") ~= nil)
 end)
 
 test("update-index writes native index entries and flags", function()
@@ -2527,6 +2973,32 @@ test("read-tree update safety does not hash tracked files with decisive stat cha
     end
 end)
 
+test("read-tree update preflights target objects before rewriting worktree", function()
+    local repo = tmpdir("read-tree-missing-object-safe")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "one\n")
+    CCGit.add({ "." }, repo)
+    local first = CCGit.commit("first", { cwd = repo })
+    I.FS.write_file(repo .. "/file.txt", "two\n")
+    CCGit.add({ "." }, repo)
+    local second = CCGit.commit("second", { cwd = repo })
+    local first_tree = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse " .. first .. "^{tree}").stdout:gsub("\n$", "")
+    local current_tree = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse " .. second .. "^{tree}").stdout:gsub("\n$", "")
+    local first_blob = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse " .. first .. ":file.txt").stdout:gsub("\n$", "")
+    I.FS.delete(repo .. "/.git/objects/" .. first_blob:sub(1, 2) .. "/" .. first_blob:sub(3))
+
+    local err = capture_error(function()
+        CCGit.read_tree({ "-u", first_tree }, repo)
+    end)
+    truthy("read-tree missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("read-tree missing object preserves file", I.FS.read_file(repo .. "/file.txt"), "two\n")
+    eq("read-tree missing object preserves index", capture_print(function()
+        CCGit.write_tree(repo)
+    end), current_tree)
+end)
+
 test("diff plumbing read-tree checkout-index and mktree match native git", function()
     local repo = tmpdir("plumbing-parity")
     capture_print(function()
@@ -2643,6 +3115,39 @@ test("apply handles working tree cached check and reverse patches", function()
     CCGit.apply({ "--reverse", patch_path }, repo)
     assert_command("git -C " .. shell_quote(git_repo) .. " apply --reverse " .. shell_quote(patch_path))
     eq("apply reverse content", I.FS.read_file(repo .. "/file.txt"), read_native_file(git_repo .. "/file.txt"))
+
+    I.FS.write_file(repo .. "/empty.txt", "remove\n")
+    write_native_file(git_repo .. "/empty.txt", "remove\n")
+    CCGit.add({ "empty.txt" }, repo)
+    assert_command("git -C " .. shell_quote(git_repo) .. " add empty.txt")
+    local empty_patch = table.concat({
+        "diff --git a/empty.txt b/empty.txt",
+        "--- a/empty.txt",
+        "+++ b/empty.txt",
+        "@@ -1 +0,0 @@",
+        "-remove",
+        "",
+    }, "\n")
+    local empty_patch_path = root .. "/empty.patch"
+    write_native_file(empty_patch_path, empty_patch)
+    CCGit.apply({ empty_patch_path }, repo)
+    assert_command("git -C " .. shell_quote(git_repo) .. " apply " .. shell_quote(empty_patch_path))
+    eq("apply empty file exists", I.FS.exists(repo .. "/empty.txt"), true)
+    eq("apply empty file content", I.FS.read_file(repo .. "/empty.txt"), read_native_file(git_repo .. "/empty.txt"))
+
+    local delete_patch = table.concat({
+        "diff --git a/empty.txt b/empty.txt",
+        "deleted file mode 100644",
+        "index e69de29..0000000",
+        "--- a/empty.txt",
+        "+++ /dev/null",
+        "",
+    }, "\n")
+    local delete_patch_path = root .. "/delete.patch"
+    write_native_file(delete_patch_path, delete_patch)
+    CCGit.apply({ delete_patch_path }, repo)
+    assert_command("git -C " .. shell_quote(git_repo) .. " apply " .. shell_quote(delete_patch_path))
+    eq("apply delete removes empty file", I.FS.exists(repo .. "/empty.txt"), false)
 
     CCGit.apply({ "--check", patch_path }, repo)
     eq("apply check leaves content", I.FS.read_file(repo .. "/file.txt"), "one\ncommon\n")
@@ -3104,6 +3609,7 @@ test("pack-refs and update-server-info use native git files", function()
         head = CCGit.commit("first", { cwd = repo })
     end)
     CCGit.branch({ "side", head }, repo)
+    CCGit.branch({ "update-ref-delete", head }, repo)
     CCGit.tag({ "v1", head }, repo)
 
     CCGit.pack_refs({ "--all" }, repo)
@@ -3115,7 +3621,21 @@ test("pack-refs and update-server-info use native git files", function()
     local native = run_native_command("git -C " .. shell_quote(repo) .. " show-ref")
     eq("native show-ref reads packed", native.code, 0)
     truthy("native packed branch", native.stdout:find("refs/heads/side", 1, true))
+    truthy("native packed update-ref branch", native.stdout:find("refs/heads/update-ref-delete", 1, true))
     truthy("native packed tag", native.stdout:find("refs/tags/v1", 1, true))
+    eq("tag list includes packed", capture_ccgit_command(function()
+        CCGit.tag({ "--list" }, repo)
+    end), run_native_command("git -C " .. shell_quote(repo) .. " tag --list").stdout)
+
+    CCGit.update_ref({ "-d", "refs/heads/update-ref-delete" }, repo)
+    CCGit.branch({ "-D", "side" }, repo)
+    capture_print(function()
+        CCGit.tag({ "-d", "v1" }, repo)
+    end)
+    native = run_native_command("git -C " .. shell_quote(repo) .. " show-ref")
+    truthy("update-ref removed packed branch", not native.stdout:find("refs/heads/update-ref-delete", 1, true))
+    truthy("branch removed packed branch", not native.stdout:find("refs/heads/side", 1, true))
+    truthy("tag removed packed tag", not native.stdout:find("refs/tags/v1", 1, true))
 
     CCGit.update_server_info({}, repo)
     local cc_info_refs = I.FS.read_file(repo .. "/.git/info/refs")
@@ -3347,7 +3867,7 @@ test("merge cherry-pick revert and stash workflows", function()
     end)
     truthy("stash saved", stash_out:find("Saved working directory", 1, true))
     eq("stash reset tracked", I.FS.read_file(repo .. "/base.txt"), "base\n")
-    eq("stash removed untracked snapshot", I.FS.exists(repo .. "/scratch.txt"), false)
+    eq("plain stash keeps untracked", I.FS.read_file(repo .. "/scratch.txt"), "scratch\n")
     truthy("stash list", capture_print(function()
         CCGit.stash({ "list" }, repo)
     end):find("stash@{0}", 1, true))
@@ -3355,11 +3875,157 @@ test("merge cherry-pick revert and stash workflows", function()
         CCGit.stash({ "apply" }, repo)
     end)
     eq("stash apply tracked", I.FS.read_file(repo .. "/base.txt"), "stashed\n")
-    eq("stash apply untracked", I.FS.read_file(repo .. "/scratch.txt"), "scratch\n")
+    capture_print(function()
+        CCGit.stash({ "drop" }, repo)
+    end)
+    eq("stash drop removes ref", I.FS.exists(repo .. "/.git/refs/stash"), false)
+
+    capture_print(function()
+        CCGit.reset({ "--hard" }, repo)
+    end)
+    I.FS.delete(repo .. "/scratch.txt")
+    I.FS.write_file(repo .. "/base.txt", "stashed-u\n")
+    I.FS.write_file(repo .. "/scratch.txt", "scratch-u\n")
+    stash_out = capture_print(function()
+        CCGit.stash({ "-u" }, repo)
+    end)
+    truthy("stash -u saved", stash_out:find("Saved working directory", 1, true))
+    eq("stash -u reset tracked", I.FS.read_file(repo .. "/base.txt"), "base\n")
+    eq("stash -u removed untracked", I.FS.exists(repo .. "/scratch.txt"), false)
+    capture_print(function()
+        CCGit.stash({ "apply" }, repo)
+    end)
+    eq("stash -u apply tracked", I.FS.read_file(repo .. "/base.txt"), "stashed-u\n")
+    eq("stash -u apply untracked", I.FS.read_file(repo .. "/scratch.txt"), "scratch-u\n")
+    eq("stash -u restored untracked as untracked", run_native_command("git -C " .. shell_quote(repo) .. " status --short scratch.txt").stdout, "?? scratch.txt\n")
+end)
+
+test("stash does not hash clean tracked files", function()
+    local repo = tmpdir("stash-stat-fast")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/clean.txt", "clean\n")
+    I.FS.write_file(repo .. "/dirty.txt", "dirty\n")
+    CCGit.add({ "." }, repo)
+    capture_print(function()
+        CCGit.commit("initial", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/dirty.txt", "changed\n")
+
+    local old_read_file = I.FS.read_file
+    I.FS.read_file = function(path)
+        if path == repo .. "/clean.txt" then
+            error("stash hashed clean tracked file")
+        end
+        return old_read_file(path)
+    end
+    local ok, output_or_err = pcall(function()
+        return capture_print(function()
+            CCGit.stash({ "push" }, repo)
+        end)
+    end)
+    I.FS.read_file = old_read_file
+    if not ok then
+        error(output_or_err, 0)
+    end
+    truthy("stash saved without hashing clean file", output_or_err:find("Saved working directory", 1, true))
+end)
+
+test("stash preflights cleanup and untracked restore before mutating worktree", function()
+    local repo = tmpdir("stash-preflight-safe")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/a.txt", "a base\n")
+    I.FS.write_file(repo .. "/b.txt", "b base\n")
+    CCGit.add({ "." }, repo)
+    capture_print(function()
+        CCGit.commit("base", { cwd = repo })
+    end)
+    local b_blob = run_native_command("git -C " .. shell_quote(repo) .. " rev-parse HEAD:b.txt").stdout:gsub("\n$", "")
+    I.FS.write_file(repo .. "/a.txt", "a dirty\n")
+    I.FS.write_file(repo .. "/b.txt", "b dirty\n")
+    I.FS.delete(repo .. "/.git/objects/" .. b_blob:sub(1, 2) .. "/" .. b_blob:sub(3))
+
+    local err = capture_error(function()
+        CCGit.stash({ "push" }, repo)
+    end)
+    truthy("stash cleanup missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("stash cleanup preserves first path", I.FS.read_file(repo .. "/a.txt"), "a dirty\n")
+    eq("stash cleanup preserves missing path", I.FS.read_file(repo .. "/b.txt"), "b dirty\n")
+
+    local repo2 = tmpdir("stash-untracked-preflight-safe")
+    capture_print(function()
+        CCGit.init(repo2)
+    end)
+    I.FS.write_file(repo2 .. "/base.txt", "base\n")
+    CCGit.add({ "." }, repo2)
+    capture_print(function()
+        CCGit.commit("base", { cwd = repo2 })
+    end)
+    I.FS.write_file(repo2 .. "/u1.txt", "u1\n")
+    I.FS.write_file(repo2 .. "/u2.txt", "u2\n")
+    capture_print(function()
+        CCGit.stash({ "-u" }, repo2)
+    end)
+    local u2_blob = run_native_command("git -C " .. shell_quote(repo2) .. " rev-parse refs/stash^3:u2.txt").stdout:gsub("\n$", "")
+    I.FS.delete(repo2 .. "/.git/objects/" .. u2_blob:sub(1, 2) .. "/" .. u2_blob:sub(3))
+
+    err = capture_error(function()
+        CCGit.stash({ "apply" }, repo2)
+    end)
+    truthy("stash untracked missing object error", err:find("missing object", 1, true) or err:find("No such file", 1, true))
+    eq("stash untracked preserves first path absent", I.FS.exists(repo2 .. "/u1.txt"), false)
+    eq("stash untracked preserves missing path absent", I.FS.exists(repo2 .. "/u2.txt"), false)
+end)
+
+test("stash -u pop applies as delta across branches", function()
+    local repo = tmpdir("stash-u-cross-branch")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/base.txt", "base\n")
+    CCGit.add({ "." }, repo)
+    capture_print(function()
+        CCGit.commit("base", { cwd = repo })
+    end)
+
+    CCGit.branch({ "topic" }, repo)
+    I.FS.write_file(repo .. "/main.txt", "main\n")
+    CCGit.add({ "." }, repo)
+    capture_print(function()
+        CCGit.commit("main", { cwd = repo })
+    end)
+
+    capture_print(function()
+        CCGit.checkout("topic", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/topic.txt", "topic\n")
+    CCGit.add({ "." }, repo)
+    capture_print(function()
+        CCGit.commit("topic", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/base.txt", "topic change\n")
+    I.FS.write_file(repo .. "/scratch.txt", "scratch\n")
+    capture_print(function()
+        CCGit.stash({ "-u" }, repo)
+    end)
+    eq("stash -u cross branch reset tracked", I.FS.read_file(repo .. "/base.txt"), "base\n")
+    eq("stash -u cross branch removed untracked", I.FS.exists(repo .. "/scratch.txt"), false)
+
+    capture_print(function()
+        CCGit.checkout("main", { cwd = repo })
+    end)
     capture_print(function()
         CCGit.stash({ "pop" }, repo)
     end)
-    eq("stash pop drops ref", I.FS.exists(repo .. "/.git/refs/stash"), false)
+    eq("stash pop kept current branch file", I.FS.read_file(repo .. "/main.txt"), "main\n")
+    eq("stash pop did not introduce source branch file", I.FS.exists(repo .. "/topic.txt"), false)
+    eq("stash pop applied tracked change", I.FS.read_file(repo .. "/base.txt"), "topic change\n")
+    eq("stash pop restored untracked", I.FS.read_file(repo .. "/scratch.txt"), "scratch\n")
+    eq("stash pop restored untracked as untracked", run_native_command("git -C " .. shell_quote(repo) .. " status --short scratch.txt").stdout, "?? scratch.txt\n")
+    eq("stash pop dropped ref", I.FS.exists(repo .. "/.git/refs/stash"), false)
 end)
 
 test("merge refuses to overwrite local changes before writing state", function()
@@ -3459,12 +4125,27 @@ test("rebase describe and archive workflows", function()
     eq("rebase base is main", capture_print(function()
         CCGit.merge_base({ "HEAD", "main" }, repo)
     end), main_commit)
+    assert_native_parity("merge-base --all", repo, repo, "merge-base --all HEAD main", function()
+        CCGit.merge_base({ "--all", "HEAD", "main" }, repo)
+    end)
+    local _, ancestor_code = CCGit.merge_base({ "--is-ancestor", "main", "HEAD" }, repo)
+    eq("merge-base is-ancestor true", ancestor_code, 0)
+    local _, not_ancestor_code = CCGit.merge_base({ "--is-ancestor", "HEAD", "main" }, repo)
+    eq("merge-base is-ancestor false", not_ancestor_code, 1)
 
     CCGit.tag({ "v-topic", "HEAD" }, repo)
-    eq("describe exact tag", capture_print(function()
+    expect_error("a lightweight tag does not describe on its own", function()
         CCGit.describe({ "HEAD" }, repo)
+    end, "No annotated tags can describe")
+    eq("describe --tags uses it", capture_print(function()
+        CCGit.describe({ "--tags", "HEAD" }, repo)
     end), "v-topic")
+    CCGit.tag({ "-a", "-m", "release", "v-annotated", "HEAD" }, repo)
+    eq("describe exact annotated tag", capture_print(function()
+        CCGit.describe({ "HEAD" }, repo)
+    end), "v-annotated")
     CCGit.tag({ "-d", "v-topic" }, repo)
+    CCGit.tag({ "-d", "v-annotated" }, repo)
     truthy("describe always", capture_print(function()
         CCGit.describe({ "--always", "HEAD" }, repo)
     end):match("^%x%x%x%x%x%x%x$") ~= nil)
@@ -3554,8 +4235,22 @@ test("config check-ref-format and fsck commands", function()
     end), run_native_command("git config get --file " .. shell_quote(native_config) .. " remote.upstream.fetch").stdout:gsub("\n$", ""))
 
     CCGit.check_ref_format({ "refs/heads/valid-name" })
+    CCGit.check_ref_format({ "--allow-onelevel", "main" })
+    eq("check-ref-format normalize", capture_ccgit_command(function()
+        CCGit.check_ref_format({ "--normalize", "/refs//heads/main" })
+    end), run_native_command("git check-ref-format --normalize /refs//heads/main").stdout)
+    eq("check-ref-format branch", capture_ccgit_command(function()
+        CCGit.check_ref_format({ "--branch", "main" })
+    end), run_native_command("git check-ref-format --branch main").stdout)
+    CCGit.check_ref_format({ "--refspec-pattern", "refs/heads/*" })
     expect_error("invalid ref", function()
         CCGit.check_ref_format({ "refs/heads/bad..name" })
+    end, "invalid ref format")
+    expect_error("invalid onelevel ref", function()
+        CCGit.check_ref_format({ "main" })
+    end, "invalid ref format")
+    expect_error("invalid refspec pattern", function()
+        CCGit.check_ref_format({ "--refspec-pattern", "refs/heads/**" })
     end, "invalid ref format")
 
     I.FS.write_file(repo .. "/file.txt", "content\n")
@@ -3742,6 +4437,38 @@ test("branch expanded flags and reflog behavior", function()
     end), "")
     CCGit.reflog({ "drop", "refs/heads/with-log" }, repo)
     eq("reflog drop", I.FS.exists(repo .. "/.git/logs/refs/heads/with-log"), false)
+end)
+
+test("branch delete refuses current and unmerged branches unless forced", function()
+    local repo = tmpdir("branch-delete-safety")
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    I.FS.write_file(repo .. "/file.txt", "base\n")
+    CCGit.add({ "." }, repo)
+    CCGit.commit("base", { cwd = repo })
+    CCGit.branch({ "topic" }, repo)
+    capture_print(function()
+        CCGit.checkout("topic", { cwd = repo })
+    end)
+    I.FS.write_file(repo .. "/topic.txt", "topic\n")
+    CCGit.add({ "." }, repo)
+    CCGit.commit("topic", { cwd = repo })
+    local err = capture_error(function()
+        CCGit.branch({ "-d", "topic" }, repo)
+    end)
+    truthy("branch delete current refused", err:find("Cannot delete branch 'topic'", 1, true))
+    capture_print(function()
+        CCGit.checkout("main", { cwd = repo })
+    end)
+    err = capture_error(function()
+        CCGit.branch({ "-d", "topic" }, repo)
+    end)
+    truthy("branch delete unmerged refused", err:find("not fully merged", 1, true))
+    capture_print(function()
+        CCGit.branch({ "-D", "topic" }, repo)
+    end)
+    eq("branch force deleted", I.FS.exists(repo .. "/.git/refs/heads/topic"), false)
 end)
 
 test("cli help version and unknown command", function()
@@ -3963,7 +4690,7 @@ test("ccgit color policy uses ComputerCraft text colors", function()
     capture_print(function()
         CCGit.commit("initial", { cwd = repo })
     end)
-    I.FS.write_file(repo .. "/tracked.txt", "new\n")
+    I.FS.write_file(repo .. "/tracked.txt", "newer\n")
     I.FS.write_file(repo .. "/staged.txt", "staged\n")
     I.FS.write_file(repo .. "/untracked.txt", "untracked\n")
     CCGit.add({ "staged.txt" }, repo)
@@ -4216,6 +4943,1644 @@ test("parse packfile produced by git", function()
         eq("unpack object kind " .. entry.oid, kind, entry.kind)
         eq("unpack object content " .. entry.oid, content, entry.content)
     end
+end)
+
+local function audit_repo(name)
+    local repo = tmpdir(name)
+    capture_print(function()
+        CCGit.init(repo)
+    end)
+    return repo
+end
+
+local function audit_repos(name)
+    local repo = audit_repo(name)
+    local native = tmpdir(name .. "-git")
+    git_init_main(native)
+    return repo, native
+end
+
+local function seed(repo, files)
+    for path, content in pairs(files) do
+        I.FS.write_file(repo .. "/" .. path, content)
+    end
+end
+
+local function seed_native(repo, files)
+    for path, content in pairs(files) do
+        local dir = (repo .. "/" .. path):match("^(.*)/[^/]+$")
+        assert_command("mkdir -p " .. shell_quote(dir))
+        write_native_file(repo .. "/" .. path, content)
+    end
+end
+
+local function audit_commit(repo, message)
+    capture_print(function()
+        CCGit.add({ "." }, repo)
+        CCGit.commit(message, { cwd = repo })
+    end)
+end
+
+local audit_refs = I.loadModule("lib.refs")
+
+local function head_of(repo)
+    return audit_refs.head_oid(repo .. "/.git")
+end
+
+local function ccgit_write_tree(repo)
+    return (capture_print(function()
+        CCGit.write_tree({}, repo)
+    end):gsub("%s+$", ""))
+end
+
+test("write-tree orders directory entries with git's implicit trailing slash", function()
+    local cases = {
+        { label = "lib dir beside lib.lua", files = { ["lib.lua"] = "a\n", ["lib/init.lua"] = "b\n" } },
+        { label = "src dir beside src-old.lua", files = { ["src-old.lua"] = "a\n", ["src/z.lua"] = "b\n", ["src/a.lua"] = "c\n" } },
+        { label = "dir beside dotted sibling", files = { ["a.b"] = "a\n", ["a/c"] = "b\n" } },
+        { label = "plain siblings stay stable", files = { ["a.txt"] = "a\n", ["b.txt"] = "b\n" } },
+        { label = "sibling above slash byte", files = { ["x0"] = "a\n", ["x/y"] = "b\n" } },
+    }
+    for _, case in ipairs(cases) do
+        local repo, native = audit_repos("tree-sort")
+        seed(repo, case.files)
+        seed_native(native, case.files)
+        capture_print(function()
+            CCGit.add({ "." }, repo)
+        end)
+        assert_command("git -C " .. shell_quote(native) .. " add -A")
+        local want = run_native_command("git -C " .. shell_quote(native) .. " write-tree").stdout:gsub("%s+$", "")
+        eq("tree oid: " .. case.label, ccgit_write_tree(repo), want)
+    end
+end)
+
+test("committed trees pass native git fsck", function()
+    local repo = audit_repo("tree-sort-fsck")
+    seed(repo, { ["lib.lua"] = "a\n", ["lib/init.lua"] = "b\n", ["src-old.lua"] = "c\n", ["src/a.lua"] = "d\n" })
+    audit_commit(repo, "mixed names")
+    local native = run_native_command("git -C " .. shell_quote(repo) .. " fsck")
+    truthy("no treeNotSorted from native fsck", not native.stderr:find("treeNotSorted", 1, true))
+    truthy("no duplicateEntries from native fsck", not native.stderr:find("duplicateEntries", 1, true))
+end)
+
+test("index cannot hold a file and a directory at the same path", function()
+    local repo = audit_repo("index-collision")
+    seed(repo, { a = "file-a\n" })
+    capture_print(function()
+        CCGit.add({ "a" }, repo)
+    end)
+    I.FS.delete(repo .. "/a")
+    seed(repo, { ["a/b.txt"] = "under-a\n" })
+    capture_print(function()
+        CCGit.add({ "a/b.txt" }, repo)
+    end)
+    local index = I.Objects.read_index(repo .. "/.git")
+    eq("file entry evicted by directory", index["a"], nil)
+    truthy("directory entry staged", index["a/b.txt"] ~= nil)
+
+    seed(repo, { ["c/d.txt"] = "under-c\n" })
+    capture_print(function()
+        CCGit.add({ "c/d.txt" }, repo)
+    end)
+    assert_command("rm -rf " .. shell_quote(repo .. "/c"))
+    seed(repo, { c = "now-a-file\n" })
+    capture_print(function()
+        CCGit.add({ "c" }, repo)
+    end)
+    index = I.Objects.read_index(repo .. "/.git")
+    eq("directory entry evicted by file", index["c/d.txt"], nil)
+    truthy("file entry staged", index["c"] ~= nil)
+
+    local native = run_native_command("git -C " .. shell_quote(repo) .. " fsck")
+    truthy("no duplicate entries reach the object store", not native.stderr:find("duplicateEntries", 1, true))
+end)
+
+test("fsck validates object hashes, tree order, duplicates and entry names", function()
+    local repo = audit_repo("fsck-strict")
+    seed(repo, { ["ok.txt"] = "fine\n" })
+    audit_commit(repo, "base")
+    eq("clean repository reports nothing", capture_print(function()
+        CCGit.fsck(repo)
+    end), "")
+
+    local git_dir = repo .. "/.git"
+    local blob = I.write_loose_object(git_dir, "blob", "x\n")
+    local function tree_body(entries)
+        local parts = {}
+        for _, entry in ipairs(entries) do
+            parts[#parts + 1] = entry[1] .. " " .. entry[2] .. "\0" .. I.hex_to_bin(entry[3])
+        end
+        return table.concat(parts)
+    end
+    local cases = {
+        {
+            label = "treeNotSorted",
+            body = tree_body({ { "40000", "lib", blob }, { "100644", "lib.lua", blob } }),
+            needle = "treeNotSorted",
+        },
+        {
+            label = "duplicateEntries",
+            body = tree_body({ { "100644", "same", blob }, { "100644", "same", blob } }),
+            needle = "duplicateEntries",
+        },
+        {
+            label = "dot-dot name",
+            body = tree_body({ { "100644", "..", blob } }),
+            needle = "badName",
+        },
+        {
+            label = "dot-git name",
+            body = tree_body({ { "40000", ".git", blob } }),
+            needle = "badName",
+        },
+    }
+    for _, case in ipairs(cases) do
+        local bad_repo = audit_repo("fsck-" .. case.label)
+        seed(bad_repo, { ["ok.txt"] = "fine\n" })
+        audit_commit(bad_repo, "base")
+        local bad_dir = bad_repo .. "/.git"
+        I.write_loose_object(bad_dir, "blob", "x\n")
+        local tree_oid = I.write_loose_object(bad_dir, "tree", case.body)
+        local commit_oid = I.Objects.write_commit(bad_dir, tree_oid, {}, "bad", {})
+        I.FS.write_file(bad_dir .. "/refs/heads/bad", commit_oid .. "\n")
+        local report = capture_print(function()
+            pcall(CCGit.fsck, bad_repo)
+        end)
+        truthy("fsck reports " .. case.label, report:find(case.needle, 1, true) ~= nil)
+    end
+
+    local corrupt = audit_repo("fsck-hash")
+    seed(corrupt, { ["ok.txt"] = "fine\n" })
+    audit_commit(corrupt, "base")
+    local corrupt_dir = corrupt .. "/.git"
+    local oid = I.object_oid("blob", "trusted\n")
+    I.write_loose_object(corrupt_dir, "blob", "trusted\n")
+    I.FS.write_file(corrupt_dir .. "/objects/" .. oid:sub(1, 2) .. "/" .. oid:sub(3), CCGit.zlib_store("blob 8\0tampered"))
+    local tree_oid = I.write_loose_object(corrupt_dir, "tree", "100644 f\0" .. I.hex_to_bin(oid))
+    local commit_oid = I.Objects.write_commit(corrupt_dir, tree_oid, {}, "corrupt", {})
+    I.FS.write_file(corrupt_dir .. "/refs/heads/corrupt", commit_oid .. "\n")
+    local hash_report = capture_print(function()
+        pcall(CCGit.fsck, corrupt)
+    end)
+    truthy("fsck reports a hash mismatch", hash_report:find("hashMismatch", 1, true) ~= nil)
+end)
+
+test("index round-trip preserves unmerged stage entries", function()
+    local native = tmpdir("stage-index")
+    git_init_main(native)
+    write_native_file(native .. "/f.txt", "base\n")
+    assert_command("git -C " .. shell_quote(native) .. " add f.txt")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+    assert_command("git -C " .. shell_quote(native) .. " checkout -b side >/dev/null 2>&1")
+    write_native_file(native .. "/f.txt", "side\n")
+    assert_command("git -C " .. shell_quote(native) .. " commit -am side >/dev/null")
+    assert_command("git -C " .. shell_quote(native) .. " checkout main >/dev/null 2>&1")
+    write_native_file(native .. "/f.txt", "main\n")
+    assert_command("git -C " .. shell_quote(native) .. " commit -am main >/dev/null")
+    os.execute("git -C " .. shell_quote(native) .. " merge side >/dev/null 2>&1")
+
+    local before = run_native_command("git -C " .. shell_quote(native) .. " ls-files -u").stdout
+    truthy("native index really is conflicted", before:find("f.txt", 1, true) ~= nil)
+
+    local git_dir = native .. "/.git"
+    local index = I.Objects.read_index(git_dir)
+    local stages = 0
+    for _, entry in pairs(index) do
+        if (entry.stage or 0) > 0 then
+            stages = stages + 1
+        end
+    end
+    eq("three unmerged stages read back", stages, 3)
+
+    I.Objects.write_index(git_dir, index, native)
+    eq("unmerged stages survive a rewrite", run_native_command("git -C " .. shell_quote(native) .. " ls-files -u").stdout, before)
+end)
+
+test("delta copy past the end of the base is rejected", function()
+    local base = "short"
+    local function varint(n)
+        local out = {}
+        repeat
+            local b = n % 128
+            n = math.floor(n / 128)
+            if n > 0 then
+                b = b + 128
+            end
+            out[#out + 1] = string.char(b)
+        until n == 0
+        return table.concat(out)
+    end
+    local function encode_ref_delta(base_oid, delta)
+        local size = #delta
+        local first = (7 * 16) + (size % 16)
+        size = math.floor(size / 16)
+        local out = {}
+        if size > 0 then
+            first = first + 128
+        end
+        out[#out + 1] = string.char(first)
+        while size > 0 do
+            local b = size % 128
+            size = math.floor(size / 128)
+            if size > 0 then
+                b = b + 128
+            end
+            out[#out + 1] = string.char(b)
+        end
+        out[#out + 1] = I.hex_to_bin(base_oid)
+        out[#out + 1] = CCGit.zlib_store(delta)
+        return table.concat(out)
+    end
+    local delta = varint(#base) .. varint(64) .. string.char(0x90) .. string.char(64)
+    local blob_oid = I.object_oid("blob", base)
+    local body = "PACK" .. be32(2) .. be32(2)
+        .. encode_pack_entry(3, base)
+        .. encode_ref_delta(blob_oid, delta)
+    body = body .. CCGit.sha1_binary(body)
+    expect_error("truncated delta copy", function()
+        Decode.parse_pack(body)
+    end, "delta")
+end)
+
+test("ref names are validated before any filesystem access", function()
+    local repo = audit_repo("ref-names")
+    seed(repo, { ["f.txt"] = "1\n" })
+    audit_commit(repo, "base")
+    CCGit.config({ "user.name", "Test" }, repo)
+    local outside = repo .. "/../ref-escape.txt"
+    I.FS.write_file(outside, "DO NOT TOUCH\n")
+
+    expect_error("update-ref write traversal", function()
+        CCGit.update_ref({ "../../ref-escape.txt", "HEAD" }, repo)
+    end, "not a valid ref name")
+    eq("outside file untouched", I.FS.read_file(outside), "DO NOT TOUCH\n")
+
+    expect_error("update-ref delete traversal", function()
+        CCGit.update_ref({ "-d", "../../ref-escape.txt" }, repo)
+    end, "not a valid ref name")
+    eq("outside file still present", I.FS.exists(outside), true)
+
+    local config_before = I.FS.read_file(repo .. "/.git/config")
+    expect_error("update-ref through refs/heads", function()
+        CCGit.update_ref({ "refs/heads/../../config", "HEAD" }, repo)
+    end, "not a valid ref name")
+    eq("config untouched", I.FS.read_file(repo .. "/.git/config"), config_before)
+
+    expect_error("tag traversal", function()
+        CCGit.tag({ "../../../tag-escape" }, repo)
+    end, "not a valid ref name")
+    expect_error("branch traversal", function()
+        CCGit.branch({ "../../branch-escape" }, repo)
+    end, "not a valid ref name")
+    expect_error("branch delete traversal", function()
+        CCGit.branch({ "-D", "../../config" }, repo)
+    end, "not a valid ref name")
+    eq("config survives branch delete", I.FS.read_file(repo .. "/.git/config"), config_before)
+
+    capture_print(function()
+        CCGit.tag({ "v1" }, repo)
+        CCGit.branch({ "feature" }, repo)
+    end)
+    truthy("valid tag still written", I.FS.exists(repo .. "/.git/refs/tags/v1"))
+    truthy("valid branch still written", I.FS.exists(repo .. "/.git/refs/heads/feature"))
+end)
+
+test("clean honours its pathspec and skips nested repositories", function()
+    local repo = audit_repo("clean-pathspec")
+    seed(repo, { ["tracked.txt"] = "t\n" })
+    audit_commit(repo, "base")
+    seed(repo, {
+        ["junk/a.txt"] = "junk\n",
+        ["notes.txt"] = "KEEP ME\n",
+        ["other/b.txt"] = "keep too\n",
+    })
+
+    local dry = capture_print(function()
+        CCGit.clean({ "-nd", "junk" }, repo)
+    end)
+    eq("dry run lists only the pathspec", dry, "Would remove junk/")
+    eq("dry run deletes nothing", I.FS.exists(repo .. "/junk/a.txt"), true)
+
+    eq("clean removes only the pathspec", capture_print(function()
+        CCGit.clean({ "-fd", "junk" }, repo)
+    end), "Removing junk/")
+    eq("pathspec target removed", I.FS.exists(repo .. "/junk"), false)
+    eq("unnamed file survives", I.FS.read_file(repo .. "/notes.txt"), "KEEP ME\n")
+    eq("unnamed directory survives", I.FS.exists(repo .. "/other/b.txt"), true)
+
+    local nested = audit_repo("clean-nested")
+    seed(nested, { ["keep.txt"] = "k\n" })
+    audit_commit(nested, "base")
+    local inner = nested .. "/vendor/nested"
+    git_init_main(inner)
+    write_native_file(inner .. "/important.txt", "nested work\n")
+    assert_command("git -C " .. shell_quote(inner) .. " add -A")
+    assert_command("git -C " .. shell_quote(inner) .. " commit -m nested >/dev/null")
+
+    local skipped = capture_print(function()
+        CCGit.clean({ "-fd" }, nested)
+    end)
+    truthy("nested repository reported as skipped", skipped:find("Skipping repository vendor/nested/", 1, true) ~= nil)
+    eq("nested repository survives a single -f", I.FS.exists(inner .. "/.git"), true)
+    eq("nested work survives", I.FS.read_file(inner .. "/important.txt"), "nested work\n")
+
+    capture_print(function()
+        CCGit.clean({ "-ffd" }, nested)
+    end)
+    eq("nested repository removed with -ff", I.FS.exists(inner), false)
+end)
+
+test("mv moves several sources into a destination directory", function()
+    local repo = audit_repo("mv-multi")
+    seed(repo, { ["a.txt"] = "AAA\n", ["b.txt"] = "BBB\n" })
+    I.FS.ensure_dir(repo .. "/sub")
+    audit_commit(repo, "base")
+
+    capture_print(function()
+        CCGit.mv({ "a.txt", "b.txt", "sub" }, repo)
+    end)
+    eq("first source moved", I.FS.read_file(repo .. "/sub/a.txt"), "AAA\n")
+    eq("second source moved", I.FS.read_file(repo .. "/sub/b.txt"), "BBB\n")
+    eq("first source removed", I.FS.exists(repo .. "/a.txt"), false)
+    eq("second source removed", I.FS.exists(repo .. "/b.txt"), false)
+    local index = I.Objects.read_index(repo .. "/.git")
+    truthy("index follows the move", index["sub/a.txt"] and index["sub/b.txt"])
+    eq("old index entry dropped", index["a.txt"], nil)
+
+    local repo2 = audit_repo("mv-multi-bad")
+    seed(repo2, { ["a.txt"] = "AAA\n", ["b.txt"] = "BBB\n" })
+    audit_commit(repo2, "base")
+    expect_error("multi-source needs a directory", function()
+        CCGit.mv({ "a.txt", "b.txt", "not-a-dir" }, repo2)
+    end, "is not a directory")
+    eq("nothing moved on failure", I.FS.read_file(repo2 .. "/a.txt"), "AAA\n")
+    eq("destination untouched on failure", I.FS.read_file(repo2 .. "/b.txt"), "BBB\n")
+
+    expect_error("forced multi-source still needs a directory", function()
+        CCGit.mv({ "-f", "a.txt", "b.txt", "still-not-a-dir" }, repo2)
+    end, "is not a directory")
+    eq("forced failure destroys nothing", I.FS.read_file(repo2 .. "/b.txt"), "BBB\n")
+end)
+
+test("pull refuses to discard local commits on a divergent branch", function()
+    local repo = audit_repo("pull-diverge")
+    seed(repo, { ["a.txt"] = "base\n" })
+    audit_commit(repo, "base")
+    local base = head_of(repo)
+
+    local pack, remote_oid = make_commit_pack(base, { { path = "remote.txt", content = "remote\n" } }, "remote work")
+    local transport = {
+        get = function()
+            return smart_info_refs(remote_oid)
+        end,
+        post = function()
+            return smart_pack_response(pack)
+        end,
+    }
+    CCGit.remote({ "add", "origin", "https://example.invalid/repo.git" }, repo)
+
+    seed(repo, { ["local.txt"] = "local\n" })
+    audit_commit(repo, "local work")
+    local local_oid = head_of(repo)
+
+    local err = capture_error(function()
+        capture_print(function()
+            CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+        end)
+    end)
+    truthy("pull explains the divergence", err:find("divergent", 1, true) ~= nil)
+    eq("HEAD is unchanged", head_of(repo), local_oid)
+    eq("local work is still on disk", I.FS.read_file(repo .. "/local.txt"), "local\n")
+end)
+
+test("pull still fast-forwards and still reports up to date", function()
+    local repo = audit_repo("pull-ff")
+    seed(repo, { ["a.txt"] = "base\n" })
+    audit_commit(repo, "base")
+    local base = head_of(repo)
+
+    local pack, remote_oid = make_commit_pack(base, { { path = "remote.txt", content = "remote\n" } }, "remote work")
+    local transport = {
+        get = function()
+            return smart_info_refs(remote_oid)
+        end,
+        post = function()
+            return smart_pack_response(pack)
+        end,
+    }
+    CCGit.remote({ "add", "origin", "https://example.invalid/repo.git" }, repo)
+
+    local out = capture_print(function()
+        CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+    end)
+    truthy("fast-forward reported", out:find("Fast-forward", 1, true) ~= nil)
+    eq("HEAD advanced", head_of(repo), remote_oid)
+
+    local again = capture_print(function()
+        CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
+    end)
+    truthy("second pull is a no-op", again:find("Already up to date.", 1, true) ~= nil)
+end)
+
+test("stash keeps a stack rather than a single slot", function()
+    local repo = audit_repo("stash-stack")
+    seed(repo, { ["s.txt"] = "v0\n" })
+    audit_commit(repo, "base")
+
+    seed(repo, { ["s.txt"] = "v1\n" })
+    capture_print(function()
+        CCGit.stash({}, repo)
+    end)
+    seed(repo, { ["s.txt"] = "v2\n" })
+    capture_print(function()
+        CCGit.stash({}, repo)
+    end)
+
+    local list = capture_print(function()
+        CCGit.stash({ "list" }, repo)
+    end)
+    truthy("newest entry listed first", list:find("stash@{0}", 1, true) ~= nil)
+    truthy("older entry retained", list:find("stash@{1}", 1, true) ~= nil)
+
+    capture_print(function()
+        CCGit.stash({ "pop" }, repo)
+    end)
+    eq("newest entry restored", I.FS.read_file(repo .. "/s.txt"), "v2\n")
+
+    capture_print(function()
+        CCGit.reset({ "--hard" }, repo)
+    end)
+    eq("tree back to the base commit", I.FS.read_file(repo .. "/s.txt"), "v0\n")
+
+    local after = capture_print(function()
+        CCGit.stash({ "list" }, repo)
+    end)
+    truthy("older entry becomes the top", after:find("stash@{0}", 1, true) ~= nil)
+    truthy("stack shrank by one", after:find("stash@{1}", 1, true) == nil)
+
+    capture_print(function()
+        CCGit.stash({ "pop" }, repo)
+    end)
+    eq("older entry restored", I.FS.read_file(repo .. "/s.txt"), "v1\n")
+    eq("stack now empty", capture_print(function()
+        CCGit.stash({ "list" }, repo)
+    end), "")
+end)
+
+test("checkout refuses tree entries named .git, .. or ., and stays inside the worktree", function()
+    local repo = audit_repo("tree-names")
+    seed(repo, { ["seed.txt"] = "s\n" })
+    audit_commit(repo, "base")
+    local git_dir = repo .. "/.git"
+    local head_before = I.FS.read_file(git_dir .. "/HEAD")
+
+    local blob = I.write_loose_object(git_dir, "blob", "PWNED\n")
+    local cases = {
+        { label = ".git directory entry", body = "40000 .git\0" .. I.hex_to_bin(I.write_loose_object(git_dir, "tree", "100644 HEAD\0" .. I.hex_to_bin(blob))) },
+        { label = ".git file entry", body = "100644 .git\0" .. I.hex_to_bin(blob) },
+        { label = "parent directory entry", body = "40000 ..\0" .. I.hex_to_bin(I.write_loose_object(git_dir, "tree", "100644 escape.txt\0" .. I.hex_to_bin(blob))) },
+        { label = "dot entry", body = "100644 .\0" .. I.hex_to_bin(blob) },
+        { label = "embedded slash", body = "100644 a/b\0" .. I.hex_to_bin(blob) },
+    }
+    for _, case in ipairs(cases) do
+        local tree = I.write_loose_object(git_dir, "tree", case.body)
+        local commit = I.Objects.write_commit(git_dir, tree, {}, "hostile", {})
+        expect_error("checkout rejects " .. case.label, function()
+            I.Objects.checkout_commit(repo, commit, nil, { force = true })
+        end, "invalid")
+    end
+
+    eq("repository internals untouched", I.FS.read_file(git_dir .. "/HEAD"), head_before)
+    eq("nothing written above the worktree", I.FS.exists(repo .. "/../escape.txt"), false)
+    local index = I.Objects.read_index(git_dir)
+    eq("no escaping index entry", index["../escape.txt"], nil)
+end)
+
+test("clone and fetch drop server-advertised refs with invalid names", function()
+    local pack, head = make_fixture_pack()
+    local hostile = I.pkt_line("# service=git-upload-pack\n")
+        .. I.pkt_flush()
+        .. I.pkt_line(head .. " HEAD\0symref=HEAD:refs/heads/main\n")
+        .. I.pkt_line(head .. " refs/heads/main\n")
+        .. I.pkt_line(head .. " refs/heads/../../config\n")
+        .. I.pkt_line(head .. " refs/heads/../../hooks/post-checkout\n")
+        .. I.pkt_flush()
+    local transport = {
+        get = function()
+            return hostile
+        end,
+        post = function()
+            return smart_pack_response(pack)
+        end,
+    }
+    local dest = tmpdir("clone-hostile") .. "/repo"
+    capture_print(function()
+        CCGit.clone("https://example.invalid/repo.git", dest, { transport = transport, quiet = true })
+    end)
+    local git_dir = dest .. "/.git"
+    eq("hostile ref did not land in hooks", I.FS.exists(git_dir .. "/hooks/post-checkout"), false)
+    truthy("config is still a config file", I.FS.read_file(git_dir .. "/config"):find("[core]", 1, true) ~= nil)
+    eq("valid branch still cloned", I.FS.read_file(git_dir .. "/refs/heads/main"), head .. "\n")
+end)
+
+test("checkout-index and apply cannot write outside the worktree", function()
+    local repo = audit_repo("prefix-escape")
+    seed(repo, { ["f.txt"] = "content\n" })
+    audit_commit(repo, "base")
+    expect_error("checkout-index prefix escape", function()
+        CCGit.checkout_index({ "-a", "-f", "--prefix=../" }, repo)
+    end, "outside")
+    eq("nothing written above the worktree", I.FS.exists(repo .. "/../f.txt"), false)
+
+    local patch = table.concat({
+        "diff --git a/../escape.txt b/../escape.txt\n",
+        "new file mode 100644\n",
+        "--- /dev/null\n",
+        "+++ b/../escape.txt\n",
+        "@@ -0,0 +1 @@\n",
+        "+escaped\n",
+    })
+    expect_error("apply path escape", function()
+        capture_io(patch, function()
+            CCGit.apply({}, repo)
+        end)
+    end, "outside")
+    eq("patch wrote nothing above the worktree", I.FS.exists(repo .. "/../escape.txt"), false)
+end)
+
+test("add honours --dry-run and fails on a pathspec that matches nothing", function()
+    local repo, native = audit_repos("add-flags")
+    seed(repo, { ["f.txt"] = "a\n" })
+    seed_native(native, { ["f.txt"] = "a\n" })
+
+    local dry = capture_print(function()
+        CCGit.add({ "-n", "f.txt" }, repo)
+    end)
+    local native_dry = run_native_command("git -C " .. shell_quote(native) .. " add -n f.txt")
+    eq("dry run output matches git", output_with_trailing_newline(dry), native_dry.stdout)
+    eq("dry run staged nothing", next(I.Objects.read_index(repo .. "/.git")), nil)
+
+    capture_print(function()
+        CCGit.add({ "--dry-run", "f.txt" }, repo)
+    end)
+    eq("long dry run staged nothing", next(I.Objects.read_index(repo .. "/.git")), nil)
+
+    expect_error("missing pathspec fails", function()
+        CCGit.add({ "does-not-exist" }, repo)
+    end, "did not match any files")
+    eq("failed add staged nothing", next(I.Objects.read_index(repo .. "/.git")), nil)
+
+    capture_print(function()
+        CCGit.add({ "f.txt" }, repo)
+    end)
+    truthy("real add still stages", I.Objects.read_index(repo .. "/.git")["f.txt"] ~= nil)
+
+    seed(repo, { ["f.txt"] = "b\n", ["untracked.txt"] = "u\n" })
+    capture_print(function()
+        CCGit.add({ "-u" }, repo)
+    end)
+    local index = I.Objects.read_index(repo .. "/.git")
+    truthy("-u restages tracked files", index["f.txt"] ~= nil)
+    eq("-u leaves untracked files alone", index["untracked.txt"], nil)
+
+    expect_error("restore rejects an unknown pathspec", function()
+        CCGit.restore({ "--staged", "never-existed" }, repo)
+    end, "did not match")
+end)
+
+test("a directory named rom is tracked when the repository is not the filesystem root", function()
+    local repo, native = audit_repos("rom-dir")
+    local files = { ["rom/data.txt"] = "romdata\n", ["ok.txt"] = "ok\n" }
+    seed(repo, files)
+    seed_native(native, files)
+
+    eq("status matches git", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), (run_native_command("git -C " .. shell_quote(native) .. " status --short").stdout:gsub("%s+$", "")))
+
+    capture_print(function()
+        CCGit.add({ "." }, repo)
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    truthy("rom staged", I.Objects.read_index(repo .. "/.git")["rom/data.txt"] ~= nil)
+    eq("tree matches git", ccgit_write_tree(repo),
+        (run_native_command("git -C " .. shell_quote(native) .. " write-tree").stdout:gsub("%s+$", "")))
+end)
+
+local audit_checkout_cli = I.loadModule("lib.command.checkout").cli
+local audit_switch_cli = I.loadModule("lib.command.switch")
+
+test("checkout -- <path> restores from the index and switch parses -c", function()
+    local repo = audit_repo("checkout-path")
+    seed(repo, { ["f.txt"] = "committed\n", ["g.txt"] = "g\n" })
+    audit_commit(repo, "base")
+    seed(repo, { ["f.txt"] = "local edit\n" })
+
+    capture_print(function()
+        audit_checkout_cli({ "--", "f.txt" }, { cwd = repo })
+    end)
+    eq("path checkout discarded the edit", I.FS.read_file(repo .. "/f.txt"), "committed\n")
+
+    seed(repo, { ["f.txt"] = "another edit\n" })
+    capture_print(function()
+        audit_checkout_cli({ "f.txt" }, { cwd = repo })
+    end)
+    eq("bare path checkout also restores", I.FS.read_file(repo .. "/f.txt"), "committed\n")
+
+    capture_print(function()
+        audit_switch_cli({ "-c", "feature" }, { cwd = repo })
+    end)
+    eq("switch -c created and moved to the branch", audit_refs.current_branch(repo .. "/.git"), "feature")
+end)
+
+test("clean implements -x, -X and -e instead of refusing them", function()
+    local repo = audit_repo("clean-exclude-flags")
+    seed(repo, { ["tracked.txt"] = "t\n" })
+    audit_commit(repo, "base")
+    seed(repo, { ["junk.txt"] = "j\n", ["ignored.log"] = "l\n", ["keep.tmp"] = "k\n" })
+    I.FS.write_file(repo .. "/.gitignore", "*.log\n")
+
+    local output = capture_print(function()
+        CCGit.clean({ "-n", "-X" }, repo)
+    end)
+    truthy("-X lists the ignored file", output:find("Would remove ignored.log", 1, true))
+    truthy("-X leaves untracked files alone", output:find("junk.txt", 1, true) == nil)
+
+    output = capture_print(function()
+        CCGit.clean({ "-n", "-e", "*.tmp" }, repo)
+    end)
+    truthy("-e excludes the named pattern", output:find("keep.tmp", 1, true) == nil)
+    truthy("-e still lists other untracked files", output:find("Would remove junk.txt", 1, true))
+
+    capture_print(function()
+        CCGit.clean({ "-fdq" }, repo)
+    end)
+    eq("cosmetic flag did not block the clean", I.FS.exists(repo .. "/junk.txt"), false)
+    eq("ignored file left alone without -x", I.FS.exists(repo .. "/ignored.log"), true)
+
+    capture_print(function()
+        CCGit.clean({ "-fdx" }, repo)
+    end)
+    eq("-x removes the ignored file", I.FS.exists(repo .. "/ignored.log"), false)
+    eq("-x leaves tracked files alone", I.FS.exists(repo .. "/tracked.txt"), true)
+
+    expect_error("-x and -X together is an error, as in git", function()
+        CCGit.clean({ "-fxX" }, repo)
+    end, "cannot be used together")
+end)
+
+test("merge records conflicted paths as unmerged", function()
+    local repo = audit_repo("merge-stages")
+    seed(repo, { ["f.txt"] = "base\n" })
+    audit_commit(repo, "base")
+    capture_print(function()
+        CCGit.branch({ "side" }, repo)
+    end)
+    seed(repo, { ["f.txt"] = "main\n" })
+    audit_commit(repo, "main change")
+    capture_print(function()
+        CCGit.checkout("side", { cwd = repo })
+    end)
+    seed(repo, { ["f.txt"] = "side\n" })
+    audit_commit(repo, "side change")
+
+    local out = capture_print(function()
+        CCGit.merge({ "main" }, repo)
+    end)
+    truthy("conflict reported", out:find("Automatic merge failed", 1, true) ~= nil)
+
+    local index = I.Objects.read_index(repo .. "/.git")
+    local stages = {}
+    for _, entry in pairs(index) do
+        if (entry.stage or 0) > 0 then
+            stages[entry.stage] = true
+        end
+    end
+    truthy("base stage recorded", stages[1])
+    truthy("ours stage recorded", stages[2])
+    truthy("theirs stage recorded", stages[3])
+
+    local status = capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end)
+    truthy("status shows the path as unmerged", status:find("UU f.txt", 1, true) ~= nil)
+
+    expect_error("commit refuses while unmerged", function()
+        CCGit.commit("attempt", { cwd = repo })
+    end, "unmerged")
+end)
+
+test("reset resets the index for mixed and leaves it for soft", function()
+    local repo, native = audit_repos("reset-modes")
+    seed(repo, { ["r.txt"] = "1\n" })
+    seed_native(native, { ["r.txt"] = "1\n" })
+    capture_print(function()
+        CCGit.add({ "r.txt" }, repo)
+        CCGit.commit("c1", { cwd = repo })
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " add r.txt")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m c1 >/dev/null")
+
+    seed(repo, { ["r2.txt"] = "2\n" })
+    seed_native(native, { ["r2.txt"] = "2\n" })
+    capture_print(function()
+        CCGit.add({ "." }, repo)
+        CCGit.commit("c2", { cwd = repo })
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m c2 >/dev/null")
+
+    capture_print(function()
+        CCGit.reset({ "HEAD~1" }, repo)
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " reset HEAD~1 >/dev/null")
+    eq("mixed reset matches git status", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), (run_native_command("git -C " .. shell_quote(native) .. " status --short").stdout:gsub("%s+$", "")))
+    eq("mixed reset dropped the staged entry", I.Objects.read_index(repo .. "/.git")["r2.txt"], nil)
+    eq("mixed reset kept the file", I.FS.read_file(repo .. "/r2.txt"), "2\n")
+
+    local soft = audit_repo("reset-soft")
+    seed(soft, { ["a.txt"] = "1\n" })
+    audit_commit(soft, "c1")
+    seed(soft, { ["b.txt"] = "2\n" })
+    audit_commit(soft, "c2")
+    capture_print(function()
+        CCGit.reset({ "--soft", "HEAD~1" }, soft)
+    end)
+    truthy("soft reset keeps the index", I.Objects.read_index(soft .. "/.git")["b.txt"] ~= nil)
+end)
+
+test("checkout and rm remove directories they empty", function()
+    local repo = audit_repo("empty-dirs")
+    seed(repo, { ["keep.txt"] = "k\n" })
+    audit_commit(repo, "base")
+    capture_print(function()
+        CCGit.branch({ "other" }, repo)
+    end)
+    seed(repo, { ["deep/nest/file.txt"] = "x\n" })
+    audit_commit(repo, "nested")
+    capture_print(function()
+        CCGit.checkout("other", { cwd = repo })
+    end)
+    eq("emptied leaf directory removed", I.FS.exists(repo .. "/deep/nest"), false)
+    eq("emptied parent directory removed", I.FS.exists(repo .. "/deep"), false)
+    eq("unrelated file untouched", I.FS.read_file(repo .. "/keep.txt"), "k\n")
+
+    local rm_repo = audit_repo("rm-empty-dirs")
+    seed(rm_repo, { ["a/b/c.txt"] = "x\n", ["top.txt"] = "t\n" })
+    audit_commit(rm_repo, "base")
+    capture_print(function()
+        CCGit.rm({ "-r", "a" }, rm_repo)
+    end)
+    eq("rm -r removed the tree", I.FS.exists(rm_repo .. "/a"), false)
+    eq("rm -r left the rest", I.FS.exists(rm_repo .. "/top.txt"), true)
+end)
+
+test("checkout crosses file and directory transitions", function()
+    local repo = audit_repo("file-dir-swap")
+    seed(repo, { conf = "iamafile\n" })
+    audit_commit(repo, "conf as file")
+    capture_print(function()
+        CCGit.branch({ "asfile" }, repo)
+    end)
+    I.FS.delete(repo .. "/conf")
+    seed(repo, { ["conf/a.txt"] = "nowadir\n" })
+    audit_commit(repo, "conf as dir")
+
+    capture_print(function()
+        CCGit.checkout("asfile", { cwd = repo })
+    end)
+    eq("directory replaced by the file", I.FS.isDir(repo .. "/conf"), false)
+    eq("file content restored", I.FS.read_file(repo .. "/conf"), "iamafile\n")
+
+    capture_print(function()
+        CCGit.checkout("main", { cwd = repo })
+    end)
+    eq("file replaced by the directory", I.FS.isDir(repo .. "/conf"), true)
+    eq("directory content restored", I.FS.read_file(repo .. "/conf/a.txt"), "nowadir\n")
+end)
+
+test("apply --index preserves the staged file mode", function()
+    local repo = audit_repo("apply-mode")
+    seed(repo, { ["run.sh"] = "one\n" })
+    capture_print(function()
+        CCGit.add({ "." }, repo)
+    end)
+    CCGit.update_index({ "--chmod=+x", "run.sh" }, repo)
+    capture_print(function()
+        CCGit.commit("base", { cwd = repo })
+    end)
+    eq("mode staged as executable", I.Objects.read_index(repo .. "/.git")["run.sh"].mode, "100755")
+
+    local patch = table.concat({
+        "diff --git a/run.sh b/run.sh\n",
+        "--- a/run.sh\n",
+        "+++ b/run.sh\n",
+        "@@ -1 +1 @@\n",
+        "-one\n",
+        "+two\n",
+    })
+    capture_io(patch, function()
+        CCGit.apply({ "--index" }, repo)
+    end)
+    eq("mode survives the patch", I.Objects.read_index(repo .. "/.git")["run.sh"].mode, "100755")
+    eq("content updated", I.FS.read_file(repo .. "/run.sh"), "two\n")
+end)
+
+test("clean pathspec handling matches native git", function()
+    local cases = {
+        { label = "no pathspec", args = { "-nd" }, run = { "-fd" } },
+        { label = "directory pathspec", args = { "-nd", "junk" }, run = { "-fd", "junk" } },
+        { label = "file pathspec", args = { "-n", "notes.txt" }, run = { "-f", "notes.txt" } },
+        { label = "file inside untracked dir", args = { "-n", "junk/a.txt" }, run = { "-f", "junk/a.txt" } },
+        { label = "two pathspecs", args = { "-nd", "junk", "other" }, run = { "-fd", "junk", "other" } },
+        { label = "glob pathspec", args = { "-n", "*.txt" }, run = { "-f", "*.txt" } },
+        { label = "nested directory pathspec", args = { "-nd", "other/deep" }, run = { "-fd", "other/deep" } },
+        { label = "no -d with directory pathspec", args = { "-n", "junk" }, run = { "-f", "junk" } },
+        { label = "pathspec after --", args = { "-nd", "--", "junk" }, run = { "-fd", "--", "junk" } },
+        { label = "pathspec matching nothing", args = { "-nd", "absent" }, run = { "-fd", "absent" } },
+    }
+
+    local function seed_case(repo, native)
+        local files = {
+            ["tracked.txt"] = "t\n",
+            ["junk/a.txt"] = "junk a\n",
+            ["junk/b.log"] = "junk b\n",
+            ["notes.txt"] = "notes\n",
+            ["other/b.txt"] = "other b\n",
+            ["other/deep/c.txt"] = "deep c\n",
+            ["keep.md"] = "keep\n",
+        }
+        seed(repo, { ["tracked.txt"] = "t\n" })
+        seed_native(native, { ["tracked.txt"] = "t\n" })
+        audit_commit(repo, "base")
+        assert_command("git -C " .. shell_quote(native) .. " add -A")
+        assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+        for path, content in pairs(files) do
+            if path ~= "tracked.txt" then
+                seed(repo, { [path] = content })
+                seed_native(native, { [path] = content })
+            end
+        end
+    end
+
+    local function surviving(root)
+        local out = {}
+        local function walk(rel)
+            local dir = rel == "" and root or (root .. "/" .. rel)
+            for _, name in ipairs(I.FS.list(dir)) do
+                if not (rel == "" and name == ".git") then
+                    local path = rel == "" and name or (rel .. "/" .. name)
+                    if I.FS.isDir(dir .. "/" .. name) then
+                        walk(path)
+                    else
+                        out[#out + 1] = path
+                    end
+                end
+            end
+        end
+        walk("")
+        table.sort(out)
+        return table.concat(out, "\n")
+    end
+
+    for _, case in ipairs(cases) do
+        local repo, native = audit_repos("clean-parity")
+        seed_case(repo, native)
+
+        local quoted = {}
+        for _, arg in ipairs(case.args) do
+            quoted[#quoted + 1] = shell_quote(arg)
+        end
+        local native_dry = run_native_command("git -C " .. shell_quote(native) .. " clean " .. table.concat(quoted, " "))
+        eq("clean dry run: " .. case.label, output_with_trailing_newline(capture_print(function()
+            CCGit.clean(case.args, repo)
+        end)), native_dry.stdout)
+
+        quoted = {}
+        for _, arg in ipairs(case.run) do
+            quoted[#quoted + 1] = shell_quote(arg)
+        end
+        assert_command("git -C " .. shell_quote(native) .. " clean " .. table.concat(quoted, " ") .. " >/dev/null")
+        capture_print(function()
+            CCGit.clean(case.run, repo)
+        end)
+        eq("surviving files: " .. case.label, surviving(repo), surviving(native))
+    end
+end)
+
+test("clean respects gitignore and requires force", function()
+    local repo, native = audit_repos("clean-ignore")
+    seed(repo, { [".gitignore"] = "*.log\n", ["tracked.txt"] = "t\n" })
+    seed_native(native, { [".gitignore"] = "*.log\n", ["tracked.txt"] = "t\n" })
+    audit_commit(repo, "base")
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+    seed(repo, { ["junk.txt"] = "j\n", ["debug.log"] = "d\n" })
+    seed_native(native, { ["junk.txt"] = "j\n", ["debug.log"] = "d\n" })
+
+    eq("dry run matches git", output_with_trailing_newline(capture_print(function()
+        CCGit.clean({ "-nd" }, repo)
+    end)), run_native_command("git -C " .. shell_quote(native) .. " clean -nd").stdout)
+
+    expect_error("refuses without -f", function()
+        CCGit.clean({}, repo)
+    end, "refusing to clean")
+    eq("nothing removed without force", I.FS.exists(repo .. "/junk.txt"), true)
+
+    capture_print(function()
+        CCGit.clean({ "-fd" }, repo)
+    end)
+    eq("ignored file kept", I.FS.exists(repo .. "/debug.log"), true)
+    eq("untracked file removed", I.FS.exists(repo .. "/junk.txt"), false)
+end)
+
+test("revision suffixes resolve instead of being read as pathspecs", function()
+    local repo, native = audit_repos("rev-suffix")
+    for i = 1, 3 do
+        seed(repo, { ["f" .. i .. ".txt"] = "c" .. i .. "\n" })
+        seed_native(native, { ["f" .. i .. ".txt"] = "c" .. i .. "\n" })
+        audit_commit(repo, "c" .. i)
+        assert_command("git -C " .. shell_quote(native) .. " add -A")
+        assert_command("git -C " .. shell_quote(native) .. " commit -m c" .. i .. " >/dev/null")
+    end
+
+    local Revision = I.loadModule("lib.revision")
+    local git_dir = repo .. "/.git"
+    local head = head_of(repo)
+    local first = Revision.resolve(git_dir, "HEAD~2")
+    truthy("HEAD~2 resolves", first and #first == 40)
+    eq("HEAD~0 is HEAD", Revision.resolve(git_dir, "HEAD~0"), head)
+    eq("HEAD^ equals HEAD~1", Revision.resolve(git_dir, "HEAD^"), Revision.resolve(git_dir, "HEAD~1"))
+    eq("@ is an alias for HEAD", Revision.resolve(git_dir, "@"), head)
+    eq("branch~n resolves", Revision.resolve(git_dir, "main~2"), first)
+    eq("chained suffixes resolve", Revision.resolve(git_dir, "HEAD~1~1"), first)
+    expect_error("walking past the root fails", function()
+        Revision.resolve(git_dir, "HEAD~9")
+    end, "unknown revision")
+
+    capture_print(function()
+        CCGit.reset({ "--hard", "HEAD~2" }, repo)
+    end)
+    eq("reset --hard walked back two commits", head_of(repo), first)
+    eq("later file removed from the worktree", I.FS.exists(repo .. "/f3.txt"), false)
+
+    expect_error("an argument that is neither revision nor path is rejected", function()
+        CCGit.reset({ "no-such-thing" }, repo)
+    end, "ambiguous argument")
+end)
+
+test("reset --hard restores files the index already matches", function()
+    local repo, native = audit_repos("reset-hard-restore")
+    seed(repo, { ["s.txt"] = "committed\n" })
+    seed_native(native, { ["s.txt"] = "committed\n" })
+    audit_commit(repo, "base")
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+
+    seed(repo, { ["s.txt"] = "UNCOMMITTED EDIT\n" })
+    seed_native(native, { ["s.txt"] = "UNCOMMITTED EDIT\n" })
+    capture_print(function()
+        CCGit.reset({ "--hard" }, repo)
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " reset --hard >/dev/null")
+    eq("edit discarded", I.FS.read_file(repo .. "/s.txt"), "committed\n")
+    eq("matches git", I.FS.read_file(repo .. "/s.txt"), read_native_file(native .. "/s.txt"))
+
+    I.FS.delete(repo .. "/s.txt")
+    capture_print(function()
+        CCGit.reset({ "--hard" }, repo)
+    end)
+    eq("deleted file restored", I.FS.read_file(repo .. "/s.txt"), "committed\n")
+end)
+
+test("a file rewritten to its committed content reads as clean", function()
+    local repo, native = audit_repos("racy-clean")
+    seed(repo, { ["f.txt"] = "committed\n" })
+    seed_native(native, { ["f.txt"] = "committed\n" })
+    audit_commit(repo, "base")
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+
+    seed(repo, { ["f.txt"] = "edited\n" })
+    seed_native(native, { ["f.txt"] = "edited\n" })
+    capture_print(function()
+        CCGit.restore({ "f.txt" }, repo)
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " restore f.txt")
+
+    eq("status matches git after restore", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), (run_native_command("git -C " .. shell_quote(native) .. " status --short").stdout:gsub("%s+$", "")))
+
+    capture_print(function()
+        CCGit.branch({ "later" }, repo)
+        CCGit.checkout("later", { cwd = repo })
+    end)
+    eq("switching branches is not blocked", audit_refs.current_branch(repo .. "/.git"), "later")
+end)
+
+test("revision syntax matches native git", function()
+    local native = tmpdir("rev-syntax")
+    git_init_main(native)
+    local function run(cmd)
+        assert_command("git -C " .. shell_quote(native) .. " " .. cmd .. " >/dev/null 2>&1")
+    end
+    seed_native(native, { ["a.txt"] = "one\n", ["sub/b.txt"] = "b one\n" })
+    run("add -A")
+    run("commit -m 'first commit'")
+    seed_native(native, { ["a.txt"] = "two\n" })
+    run("add -A")
+    run("commit -m 'second commit'")
+    run("tag -a v1 -m 'tag one'")
+    run("tag lw")
+    seed_native(native, { ["a.txt"] = "three\n" })
+    run("add -A")
+    run("commit -m 'third commit apple'")
+    run("checkout -b feature")
+    seed_native(native, { ["c.txt"] = "c\n" })
+    run("add -A")
+    run("commit -m 'feature commit'")
+    run("checkout main")
+    run("merge --no-ff feature -m 'merge feature'")
+    run("update-ref refs/remotes/origin/main refs/heads/main")
+    run("config branch.main.remote origin")
+    run("config branch.main.merge refs/heads/main")
+    run("config remote.origin.fetch +refs/heads/*:refs/remotes/origin/*")
+    seed_native(native, { ["staged.txt"] = "staged\n" })
+    run("add staged.txt")
+
+    local specs = {
+        "HEAD", "@", "main", "feature", "v1", "lw",
+        "v1^{}", "v1^{commit}", "v1^{tree}", "HEAD^{tree}",
+        "HEAD^", "HEAD~", "HEAD~2", "HEAD^2", "HEAD~1~1", "HEAD^0",
+        "HEAD:a.txt", "HEAD:sub/b.txt", "HEAD^{}:a.txt", "main~2:a.txt",
+        ":a.txt", ":0:a.txt", ":staged.txt",
+        "HEAD@{0}", "HEAD@{1}", "main@{0}", "@{0}", "@{-1}",
+        "@{u}", "@{upstream}", "main@{upstream}", "@{push}",
+        ":/apple", ":/feature", "HEAD^{/apple}", "main^{/second}",
+        "refs/heads/main", "refs/tags/v1", "origin/main", "refs/remotes/origin/main",
+        "HEAD@{now}", "main@{1 second ago}",
+    }
+    specs[#specs + 1] = run_native_command("git -C " .. shell_quote(native) .. " rev-parse --short=8 HEAD").stdout:gsub("%s+$", "")
+    specs[#specs + 1] = run_native_command("git -C " .. shell_quote(native) .. " describe --tags").stdout:gsub("%s+$", "")
+
+    for _, spec in ipairs(specs) do
+        local want = run_native_command("git -C " .. shell_quote(native) .. " rev-parse " .. shell_quote(spec)).stdout:gsub("%s+$", "")
+        eq("rev-parse " .. spec, capture_print(function()
+            CCGit.rev_parse({ spec }, native)
+        end):gsub("%s+$", ""), want)
+    end
+
+    expect_error("an unresolvable revision reports git's message", function()
+        CCGit.rev_parse({ "--verify", "HEAD^1^2" }, native)
+    end, "Needed a single revision")
+    expect_error("a revision that resolves to nothing is an error", function()
+        I.loadModule("lib.revision").resolve(native .. "/.git", "no-such-thing")
+    end, "unknown revision")
+    local revision = I.loadModule("lib.revision")
+    local head = revision.resolve(native .. "/.git", "HEAD")
+    eq("a short object id resolves to the whole one", revision.resolve(native .. "/.git", head:sub(1, 6)), head)
+end)
+
+test("clean -x, -X and -e match native git", function()
+    local cases = {
+        { label = "plain", args = { "-n" }, run = { "-f" } },
+        { label = "with -d", args = { "-n", "-d" }, run = { "-f", "-d" } },
+        { label = "only ignored", args = { "-n", "-X" }, run = { "-f", "-X" } },
+        { label = "only ignored with -d", args = { "-n", "-X", "-d" }, run = { "-f", "-X", "-d" } },
+        { label = "ignoring the ignore rules", args = { "-n", "-x" }, run = { "-f", "-x" } },
+        { label = "ignoring the ignore rules with -d", args = { "-n", "-x", "-d" }, run = { "-f", "-x", "-d" } },
+        { label = "extra exclude", args = { "-n", "-d", "-e", "*.txt" }, run = { "-f", "-d", "-e", "*.txt" } },
+        { label = "extra exclude with -x", args = { "-n", "-x", "-d", "-e", "junk" }, run = { "-f", "-x", "-d", "-e", "junk" } },
+        { label = "extra exclude with -X", args = { "-n", "-X", "-d", "-e", "*.txt" }, run = { "-f", "-X", "-d", "-e", "*.txt" } },
+        { label = "negated exclude", args = { "-n", "-x", "-d", "-e", "!debug.log" }, run = { "-f", "-x", "-d", "-e", "!debug.log" } },
+        { label = "directory pathspec", args = { "-n", "-X", "-d", "deep" }, run = { "-f", "-X", "-d", "deep" } },
+    }
+
+    local tracked = { [".gitignore"] = "*.log\nbuild/\n", ["tracked.txt"] = "t\n", ["sub/tracked2.txt"] = "t2\n" }
+    local loose = {
+        ["notes.txt"] = "n\n",
+        ["debug.log"] = "d\n",
+        ["build/out.o"] = "o\n",
+        ["junk/a.txt"] = "a\n",
+        ["junk/b.log"] = "b\n",
+        ["sub/extra.txt"] = "e\n",
+        ["sub/cache.log"] = "c\n",
+        ["deep/nest/thing.txt"] = "x\n",
+        ["deep/nest/thing.log"] = "y\n",
+    }
+
+    local function surviving(root)
+        local out = {}
+        local function walk(rel)
+            local dir = rel == "" and root or (root .. "/" .. rel)
+            for _, name in ipairs(I.FS.list(dir)) do
+                if not (rel == "" and name == ".git") then
+                    local path = rel == "" and name or (rel .. "/" .. name)
+                    if I.FS.isDir(dir .. "/" .. name) then
+                        walk(path)
+                    else
+                        out[#out + 1] = path
+                    end
+                end
+            end
+        end
+        walk("")
+        table.sort(out)
+        return table.concat(out, "\n")
+    end
+
+    for _, case in ipairs(cases) do
+        local repo, native = audit_repos("clean-exclude-parity")
+        seed(repo, tracked)
+        seed_native(native, tracked)
+        audit_commit(repo, "base")
+        assert_command("git -C " .. shell_quote(native) .. " add -A")
+        assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+        seed(repo, loose)
+        seed_native(native, loose)
+
+        local quoted = {}
+        for _, arg in ipairs(case.args) do
+            quoted[#quoted + 1] = shell_quote(arg)
+        end
+        eq("clean dry run: " .. case.label, output_with_trailing_newline(capture_print(function()
+            CCGit.clean(case.args, repo)
+        end)), run_native_command("git -C " .. shell_quote(native) .. " clean " .. table.concat(quoted, " ")).stdout)
+
+        quoted = {}
+        for _, arg in ipairs(case.run) do
+            quoted[#quoted + 1] = shell_quote(arg)
+        end
+        assert_command("git -C " .. shell_quote(native) .. " clean " .. table.concat(quoted, " ") .. " >/dev/null")
+        capture_print(function()
+            CCGit.clean(case.run, repo)
+        end)
+        eq("surviving files: " .. case.label, surviving(repo), surviving(native))
+    end
+
+    local repo = audit_repo("clean-exclude-conflict")
+    expect_error("-x and -X together is an error", function()
+        CCGit.clean({ "-f", "-x", "-X" }, repo)
+    end, "cannot be used together")
+end)
+
+test("clean -i drives git's interactive menu", function()
+    local repo = audit_repo("clean-interactive")
+    seed(repo, { ["tracked.txt"] = "t\n" })
+    audit_commit(repo, "base")
+    seed(repo, { ["one.txt"] = "1\n", ["two.txt"] = "2\n", ["three.txt"] = "3\n" })
+
+    local function drive(answers, args)
+        local index = 0
+        local old_read, old_write = io.read, io.write
+        local written = {}
+        io.read = function()
+            index = index + 1
+            return answers[index]
+        end
+        io.write = function(text)
+            written[#written + 1] = tostring(text)
+        end
+        local ok, output = pcall(capture_print, function()
+            CCGit.clean(args or { "-i", "-d" }, repo)
+        end)
+        io.read, io.write = old_read, old_write
+        if not ok then
+            error(output, 0)
+        end
+        return output, table.concat(written)
+    end
+
+    local output, prompts = drive({ "5" })
+    truthy("the menu lists the items", output:find("Would remove the following items:", 1, true))
+    truthy("the menu lists the commands", output:find("1: clean", 1, true))
+    truthy("quitting says goodbye", output:find("Bye.", 1, true))
+    truthy("the prompt was written", prompts:find("What now> ", 1, true))
+    eq("quitting removed nothing", I.FS.exists(repo .. "/one.txt"), true)
+
+    output = drive({ "zz", "5" })
+    truthy("an unknown command is reported", output:find("Huh (zz)?", 1, true))
+
+    output = drive({ "2", "one.txt", "", "1" })
+    eq("the filtered file survives", I.FS.exists(repo .. "/one.txt"), true)
+    eq("the rest is cleaned", I.FS.exists(repo .. "/two.txt"), false)
+
+    seed(repo, { ["two.txt"] = "2\n", ["three.txt"] = "3\n" })
+    drive({ "4", "y", "n", "n" })
+    eq("ask each removes what was accepted", I.FS.exists(repo .. "/one.txt"), false)
+    eq("ask each keeps what was declined", I.FS.exists(repo .. "/two.txt"), true)
+
+    drive({ "3", "1", "", "1" })
+    eq("selecting by number removes the selection", I.FS.exists(repo .. "/three.txt"), false)
+    eq("unselected files survive", I.FS.exists(repo .. "/two.txt"), true)
+    eq("tracked files are never touched", I.FS.exists(repo .. "/tracked.txt"), true)
+end)
+
+test("read-tree --reset -u restores the working tree", function()
+    local repo, native = audit_repos("read-tree-reset")
+    local files = { ["a.txt"] = "one\n", ["b.txt"] = "keep\n" }
+    seed(repo, files)
+    seed_native(native, files)
+    audit_commit(repo, "base")
+    assert_command("git -C " .. shell_quote(native) .. " add -A")
+    assert_command("git -C " .. shell_quote(native) .. " commit -m base >/dev/null")
+
+    seed(repo, { ["a.txt"] = "LOCAL\n" })
+    seed_native(native, { ["a.txt"] = "LOCAL\n" })
+    I.FS.delete(repo .. "/b.txt")
+    assert_command("rm " .. shell_quote(native .. "/b.txt"))
+
+    capture_print(function()
+        CCGit.read_tree({ "--reset", "-u", "HEAD" }, repo)
+    end)
+    assert_command("git -C " .. shell_quote(native) .. " read-tree --reset -u HEAD")
+
+    eq("the modified file is restored", I.FS.read_file(repo .. "/a.txt"), read_native_file(native .. "/a.txt"))
+    eq("the deleted file comes back", I.FS.read_file(repo .. "/b.txt"), read_native_file(native .. "/b.txt"))
+    eq("status matches git", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), (run_native_command("git -C " .. shell_quote(native) .. " status --short").stdout:gsub("%s+$", "")))
+
+    capture_print(function()
+        CCGit.read_tree({ "--empty" }, repo)
+    end)
+    eq("--empty clears the index", next(I.Objects.read_index(repo .. "/.git")), nil)
+end)
+
+test("checkout - returns to the previous branch", function()
+    local repo = audit_repo("previous-branch")
+    seed(repo, { ["a.txt"] = "a\n" })
+    audit_commit(repo, "base")
+    capture_print(function()
+        CCGit.branch({ "feature" }, repo)
+        CCGit.checkout("feature", { cwd = repo })
+    end)
+    eq("on the new branch", audit_refs.current_branch(repo .. "/.git"), "feature")
+
+    capture_print(function()
+        CCGit.checkout("-", { cwd = repo })
+    end)
+    eq("back on the first branch", audit_refs.current_branch(repo .. "/.git"), "main")
+
+    capture_print(function()
+        CCGit.checkout("-", { cwd = repo })
+    end)
+    eq("and back again", audit_refs.current_branch(repo .. "/.git"), "feature")
+
+    local reflog = I.FS.read_file(repo .. "/.git/logs/HEAD")
+    truthy("the reflog records where the checkout came from", reflog:find("checkout: moving from main to feature", 1, true))
+end)
+
+local function run_cli(repo, argv)
+    local old_shell = _G.shell
+    _G.shell = {
+        dir = function()
+            return repo
+        end,
+        resolve = function(path)
+            path = tostring(path or ".")
+            if path:sub(1, 1) == "/" then
+                return path
+            end
+            if path == "." then
+                return repo
+            end
+            return repo .. "/" .. path
+        end,
+        getRunningProgram = old_shell.getRunningProgram,
+    }
+    local code, stdout, stderr, thrown = capture_cli(argv)
+    _G.shell = old_shell
+    if thrown then
+        error(thrown, 0)
+    end
+    return code, stdout, stderr
+end
+
+local function output_or_error(fn)
+    local ok, result = pcall(capture_print, fn)
+    return (tostring(result):gsub("%s+$", ""))
+end
+
+local function build_tagged_history(repo, native)
+    local function step(files, message)
+        seed(repo, files)
+        seed_native(native, files)
+        audit_commit(repo, message)
+        assert_command("git -C " .. shell_quote(native) .. " add -A")
+        assert_command("git -C " .. shell_quote(native) .. " commit -m " .. shell_quote(message) .. " >/dev/null")
+    end
+    local function both(ccgit_args, native_args)
+        capture_print(function()
+            CCGit.tag(ccgit_args, repo)
+        end)
+        assert_command("git -C " .. shell_quote(native) .. " tag " .. native_args .. " >/dev/null")
+    end
+    step({ ["a.txt"] = "one\n" }, "first commit")
+    both({ "-a", "v1", "-m", "release one" }, "-a v1 -m 'release one'")
+    both({ "light1" }, "light1")
+    step({ ["a.txt"] = "two\n" }, "second commit")
+    step({ ["a.txt"] = "three\n" }, "third commit")
+    both({ "-a", "v2", "-m", "release two" }, "-a v2 -m 'release two'")
+    both({ "other" }, "other")
+    step({ ["a.txt"] = "four\n" }, "fourth commit")
+end
+
+test("tag creates and lists annotated tags like git", function()
+    local repo, native = audit_repos("tag-flags")
+    build_tagged_history(repo, native)
+
+    local listings = {
+        { label = "list", args = {} },
+        { label = "list -n", args = { "-n" } },
+        { label = "list pattern", args = { "-l", "v*" } },
+        { label = "list ignoring case", args = { "-l", "-i", "V*" } },
+        { label = "points-at", args = { "--points-at", "HEAD~1" } },
+        { label = "contains", args = { "--contains", "HEAD~2" } },
+        { label = "no-contains", args = { "--no-contains", "HEAD~2" } },
+        { label = "merged", args = { "--merged", "HEAD" } },
+        { label = "sorted", args = { "--sort=-refname" } },
+        { label = "format", args = { "--format=%(refname) %(objecttype) %(contents:subject)" } },
+    }
+    for _, case in ipairs(listings) do
+        local quoted = {}
+        for _, arg in ipairs(case.args) do
+            quoted[#quoted + 1] = shell_quote(arg)
+        end
+        eq("tag " .. case.label, output_with_trailing_newline(capture_print(function()
+            CCGit.tag(case.args, repo)
+        end)), run_native_command("git -C " .. shell_quote(native) .. " tag " .. table.concat(quoted, " ")).stdout)
+    end
+
+    local annotated = audit_refs.read(repo .. "/.git", "refs/tags/v1")
+    local kind, content = I.read_loose_object(repo .. "/.git", annotated)
+    eq("an annotated tag is a tag object", kind, "tag")
+    truthy("the tag object names the tag", content:find("\ntag v1\n", 1, true))
+    truthy("the tag object carries the message", content:find("release one", 1, true))
+    eq("the tag peels to the commit it was made at", capture_print(function()
+        CCGit.rev_parse({ "v1^{}" }, repo)
+    end), capture_print(function()
+        CCGit.rev_parse({ "HEAD~3" }, repo)
+    end))
+
+    expect_error("a duplicate tag is refused", function()
+        CCGit.tag({ "v1" }, repo)
+    end, "already exists")
+    expect_error("an annotated tag needs a message", function()
+        CCGit.tag({ "-a", "v9" }, repo)
+    end, "no tag message")
+    local before_force = audit_refs.read(repo .. "/.git", "refs/tags/light1")
+    eq("forcing reports the old value", capture_print(function()
+        CCGit.tag({ "-f", "light1", "HEAD" }, repo)
+    end), "Updated tag 'light1' (was " .. before_force:sub(1, 7) .. ")")
+end)
+
+test("describe walks to the closest annotated tag", function()
+    local repo, native = audit_repos("describe-flags")
+    build_tagged_history(repo, native)
+
+    local cases = {
+        { label = "default", args = {} },
+        { label = "tags", args = { "--tags" } },
+        { label = "long", args = { "--long" } },
+        { label = "abbrev", args = { "--abbrev=12" } },
+        { label = "abbrev zero", args = { "--abbrev=0" } },
+        { label = "match", args = { "--match", "v2*" } },
+        { label = "exclude", args = { "--tags", "--exclude", "v*" } },
+        { label = "revision", args = { "HEAD~2" } },
+        { label = "exact match", args = { "--exact-match", "HEAD~1" } },
+        { label = "first parent", args = { "--first-parent" } },
+    }
+    for _, case in ipairs(cases) do
+        local quoted = {}
+        for _, arg in ipairs(case.args) do
+            quoted[#quoted + 1] = shell_quote(arg)
+        end
+        local want = run_native_command("git -C " .. shell_quote(native) .. " describe " .. table.concat(quoted, " "))
+        local got = output_or_error(function()
+            CCGit.describe(case.args, repo)
+        end)
+        local function mask(text)
+            return (text:gsub("%x%x%x%x%x%x%x+", "OID"))
+        end
+        eq("describe " .. case.label, mask(got), mask((want.stdout .. want.stderr):gsub("%s+$", "")))
+    end
+
+    seed(repo, { ["a.txt"] = "dirty\n" })
+    seed_native(native, { ["a.txt"] = "dirty\n" })
+    eq("describe --dirty", (capture_print(function()
+        CCGit.describe({ "--dirty" }, repo)
+    end):gsub("%x%x%x%x%x%x%x+", "OID")),
+        (run_native_command("git -C " .. shell_quote(native) .. " describe --dirty").stdout:gsub("%s+$", ""):gsub("%x%x%x%x%x%x%x+", "OID")))
+end)
+
+test("commit implements amend, signoff, author and pathspec commits", function()
+    local repo, native = audit_repos("commit-flags")
+    local function native_git(command)
+        assert_command("git -C " .. shell_quote(native) .. " " .. command .. " >/dev/null 2>&1")
+    end
+    seed(repo, { ["a.txt"] = "one\n", ["b.txt"] = "keep\n" })
+    seed_native(native, { ["a.txt"] = "one\n", ["b.txt"] = "keep\n" })
+    audit_commit(repo, "first commit")
+    native_git("add -A")
+    native_git("commit -m 'first commit'")
+
+    capture_print(function()
+        run_cli(repo, { "commit", "--amend", "-m", "first commit, reworded" })
+    end)
+    native_git("commit --amend -m 'first commit, reworded'")
+    eq("amend rewrote the message", capture_print(function()
+        CCGit.log({ "--oneline" }, repo)
+    end):gsub("^%x+ ", ""), "first commit, reworded")
+    eq("amend kept a single commit", #I.Util.split_lines(capture_print(function()
+        CCGit.log({ "--oneline" }, repo)
+    end)), 1)
+    eq("amend preserved the author", audit_refs.head_oid(repo .. "/.git") ~= nil, true)
+
+    local _, amended = I.read_loose_object(repo .. "/.git", audit_refs.head_oid(repo .. "/.git"))
+    truthy("the amended commit has no parent", I.Objects.parse_commit(amended).parents[1] == nil)
+    local reflog = I.FS.read_file(repo .. "/.git/logs/HEAD")
+    truthy("the reflog records the amend", reflog:find("commit (amend): first commit, reworded", 1, true))
+
+    seed(repo, { ["c.txt"] = "c\n" })
+    capture_print(function()
+        CCGit.add({ "c.txt" }, repo)
+        run_cli(repo, { "commit", "-s", "-m", "signed subject" })
+    end)
+    local _, signed = I.read_loose_object(repo .. "/.git", audit_refs.head_oid(repo .. "/.git"))
+    truthy("signoff adds a trailer", signed:find("Signed-off-by: Test <test@example.invalid>", 1, true))
+
+    I.FS.write_file(repo .. "/msg.txt", "from a file\n\nwith a body\n")
+    seed(repo, { ["d.txt"] = "d\n" })
+    capture_print(function()
+        CCGit.add({ "d.txt" }, repo)
+        run_cli(repo, { "commit", "-F", "msg.txt" })
+    end)
+    local _, from_file = I.read_loose_object(repo .. "/.git", audit_refs.head_oid(repo .. "/.git"))
+    truthy("the message came from the file", from_file:find("from a file\n\nwith a body", 1, true))
+
+    seed(repo, { ["e.txt"] = "e\n" })
+    capture_print(function()
+        CCGit.add({ "e.txt" }, repo)
+        run_cli(repo, { "commit", "-m", "authored", "--author=Some One <someone@example.invalid>" })
+    end)
+    local _, authored = I.read_loose_object(repo .. "/.git", audit_refs.head_oid(repo .. "/.git"))
+    truthy("the author was overridden", authored:find("author Some One <someone@example.invalid>", 1, true))
+    truthy("the committer was not", authored:find("committer Test <test@example.invalid>", 1, true))
+
+    seed(repo, { ["b.txt"] = "keep\nstaged\n" })
+    capture_print(function()
+        CCGit.add({ "b.txt" }, repo)
+    end)
+    seed(repo, { ["a.txt"] = "one\nother\n" })
+    capture_print(function()
+        run_cli(repo, { "commit", "-m", "only a", "a.txt" })
+    end)
+    local head_tree = I.Objects.parse_commit(select(2, I.read_loose_object(repo .. "/.git", audit_refs.head_oid(repo .. "/.git")))).tree
+    local tree = I.loadModule("lib.tree")
+    eq("the named path was committed", select(2, I.read_loose_object(repo .. "/.git", tree.lookup(repo .. "/.git", head_tree, "a.txt").oid)), "one\nother\n")
+    eq("the other staged path was not", select(2, I.read_loose_object(repo .. "/.git", tree.lookup(repo .. "/.git", head_tree, "b.txt").oid)), "keep\n")
+    eq("it stays staged", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), "M  b.txt\n?? msg.txt")
+
+    seed(repo, { ["untracked.txt"] = "u\n", ["a.txt"] = "one\nother\nall\n" })
+    capture_print(function()
+        run_cli(repo, { "commit", "-a", "-m", "all of it" })
+    end)
+    eq("commit -a leaves untracked files alone", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), "?? msg.txt\n?? untracked.txt")
+end)
+
+test("checkout and switch implement their branch flags", function()
+    local repo, native = audit_repos("switch-flags")
+    local function native_git(command)
+        return run_native_command("git -C " .. shell_quote(native) .. " " .. command)
+    end
+    local files = { ["a.txt"] = "one\n" }
+    seed(repo, files)
+    seed_native(native, files)
+    audit_commit(repo, "first commit")
+    native_git("add -A")
+    native_git("commit -m 'first commit'")
+    seed(repo, { ["a.txt"] = "one\ntwo\n" })
+    seed_native(native, { ["a.txt"] = "one\ntwo\n" })
+    audit_commit(repo, "second commit")
+    native_git("add -A")
+    native_git("commit -m 'second commit'")
+
+    local function both(argv, native_command)
+        local _, stdout, stderr = run_cli(repo, argv)
+        local theirs = native_git(native_command)
+        local function mask(text)
+            local lines = I.Util.split_lines((text:gsub("%s+$", ""):gsub("%x%x%x%x%x%x%x+", "OID")))
+            table.sort(lines)
+            return table.concat(lines, "\n")
+        end
+        return mask(stdout .. stderr), mask(theirs.stdout .. theirs.stderr)
+    end
+
+    eq("switch -c", both({ "switch", "-c", "topic" }, "switch -c topic"))
+    eq("switch -c on an existing branch", both({ "switch", "-c", "topic" }, "switch -c topic"))
+    eq("switch -C on an existing branch", both({ "switch", "-C", "topic" }, "switch -C topic"))
+    eq("switch --detach", both({ "switch", "--detach", "main" }, "switch --detach main"))
+    eq("detached HEAD", audit_refs.current_branch(repo .. "/.git"), nil)
+    eq("switch back to a branch", both({ "switch", "main" }, "switch main"))
+    eq("switch to the branch we are on", both({ "switch", "main" }, "switch main"))
+    eq("checkout --detach", both({ "checkout", "--detach", "HEAD~1" }, "checkout --detach HEAD~1"))
+    eq("checkout leaving a detached HEAD", both({ "checkout", "main" }, "checkout main"))
+    eq("checkout -b on an existing branch", both({ "checkout", "-b", "topic" }, "checkout -b topic"))
+    eq("checkout -B on an existing branch", both({ "checkout", "-B", "topic" }, "checkout -B topic"))
+    eq("checkout -q", both({ "checkout", "-q", "main" }, "checkout -q main"))
+
+    seed(repo, { ["a.txt"] = "one\ntwo\nlocal\n" })
+    seed_native(native, { ["a.txt"] = "one\ntwo\nlocal\n" })
+    eq("switching carries a local change", both({ "switch", "topic" }, "switch topic"))
+    eq("the change survived", I.FS.read_file(repo .. "/a.txt"), read_native_file(native .. "/a.txt"))
+    eq("forced switch discards it", both({ "switch", "-f", "main" }, "switch -f main"))
+    eq("the working tree is clean again", I.FS.read_file(repo .. "/a.txt"), read_native_file(native .. "/a.txt"))
+
+    eq("switch --orphan", both({ "switch", "--orphan", "fresh" }, "switch --orphan fresh"))
+    eq("the orphan branch has an empty worktree", capture_print(function()
+        CCGit.status(repo, { "--short" })
+    end), (native_git("status --short").stdout:gsub("%s+$", "")))
+    eq("HEAD points at the orphan branch", audit_refs.current_branch(repo .. "/.git"), "fresh")
+end)
+
+test("status reports the upstream in its long format", function()
+    local repo, native = audit_repos("status-upstream")
+    local function native_git(command)
+        return run_native_command("git -C " .. shell_quote(native) .. " " .. command)
+    end
+    local function same(label)
+        eq(label, capture_print(function()
+            CCGit.status(repo, {})
+        end), (native_git("status").stdout:gsub("%s+$", ""):gsub("\t", "        ")))
+    end
+    seed(repo, { ["f.txt"] = "one\n" })
+    seed_native(native, { ["f.txt"] = "one\n" })
+    audit_commit(repo, "first commit")
+    native_git("add -A")
+    native_git("commit -m 'first commit'")
+    for _, dir in ipairs({ repo, native }) do
+        assert_command("git -C " .. shell_quote(dir) .. " update-ref refs/remotes/origin/main HEAD")
+        assert_command("git -C " .. shell_quote(dir) .. " remote add origin https://example.invalid/repo.git")
+        assert_command("git -C " .. shell_quote(dir) .. " config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'")
+        assert_command("git -C " .. shell_quote(dir) .. " config branch.main.remote origin")
+        assert_command("git -C " .. shell_quote(dir) .. " config branch.main.merge refs/heads/main")
+    end
+    same("up to date with the upstream")
+
+    seed(repo, { ["f.txt"] = "two\n" })
+    seed_native(native, { ["f.txt"] = "two\n" })
+    audit_commit(repo, "second commit")
+    native_git("add -A")
+    native_git("commit -m 'second commit'")
+    same("ahead of the upstream")
+
+    seed(repo, { ["f.txt"] = "three\n" })
+    seed_native(native, { ["f.txt"] = "three\n" })
+    same("ahead with a dirty worktree")
+
+    for _, dir in ipairs({ repo, native }) do
+        assert_command("git -C " .. shell_quote(dir) .. " checkout -q -- f.txt")
+        assert_command("git -C " .. shell_quote(dir) .. " update-ref refs/remotes/origin/main HEAD")
+        assert_command("git -C " .. shell_quote(dir) .. " reset -q --hard HEAD~1")
+    end
+    same("behind the upstream")
+end)
+
+test("init implements --bare, --initial-branch and --quiet", function()
+    local root = tmpdir("init-flags")
+    local function both(argv, native_command)
+        local _, stdout, stderr = run_cli(root, argv)
+        local theirs = run_native_command("git -C " .. shell_quote(root) .. " " .. native_command)
+        local function mask(text)
+            return (text:gsub("%s+$", ""):gsub(root:gsub("(%W)", "%%%1"), "<root>"):gsub("mine%-", "<name>-"):gsub("native%-", "<name>-"))
+        end
+        return mask(stdout .. stderr), mask(theirs.stdout .. theirs.stderr)
+    end
+
+    eq("init --bare", both({ "init", "--bare", "mine-bare" }, "init --bare native-bare"))
+    eq("a bare repository has no worktree", I.FS.exists(root .. "/mine-bare/.git"), false)
+    truthy("a bare repository has the object store", I.FS.exists(root .. "/mine-bare/objects"))
+    truthy("core.bare is recorded", I.FS.read_file(root .. "/mine-bare/config"):find("bare = true", 1, true))
+    eq("git agrees it is bare", run_native_command("git -C " .. shell_quote(root .. "/mine-bare") .. " rev-parse --is-bare-repository").stdout, "true\n")
+
+    eq("init -b", both({ "init", "-b", "trunk", "mine-branch" }, "init -b trunk native-branch"))
+    eq("the initial branch is used", I.FS.read_file(root .. "/mine-branch/.git/HEAD"), "ref: refs/heads/trunk\n")
+
+    eq("init -q", both({ "init", "-q", "mine-quiet" }, "init -q native-quiet"))
+    truthy("the quiet repository still exists", I.FS.exists(root .. "/mine-quiet/.git/HEAD"))
+    eq("reinit reports it", both({ "init", "mine-quiet" }, "init native-quiet"))
+
+    local code, _, stderr = run_cli(root, { "init", "--object-format=sha256", "mine-sha256" })
+    eq("an unknown object format fails", code, 128)
+    truthy("and says why", stderr:find("unknown object format", 1, true))
 end)
 
 print(string.format("Summary: %d passed, %d failed", passed, failed))

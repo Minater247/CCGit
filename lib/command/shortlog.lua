@@ -6,7 +6,7 @@ local Shortlog = {}
 
 function Shortlog.run(args, cwd)
     local _, git_dir = Path.require_repo(cwd)
-    local oid = Revision.resolve(git_dir, args[1] or "HEAD")
+    local oid = Revision.resolve_commit(git_dir, args[1] or "HEAD")
     local authors = {}
     local order = {}
     while oid and oid ~= "" do

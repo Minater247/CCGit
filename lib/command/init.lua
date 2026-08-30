@@ -25,12 +25,50 @@ Command["ls-remote"] = loadModule("lib.command.ls_remote").cli
 Command.credential = argv_only("credential")
 Command.remote = loadModule("lib.command.remote").cli
 
+local function init_options(argv)
+    local opts = {}
+    local path
+    local i = 1
+    while i <= #argv do
+        local arg = argv[i]
+        local inline = arg:match("^%-%-[%w%-]+=(.*)$")
+        local flag = inline and arg:match("^(%-%-[%w%-]+)=") or arg
+        if flag == "-q" or flag == "--quiet" then
+            opts.quiet = true
+        elseif flag == "--bare" then
+            opts.bare = true
+        elseif flag == "-b" or flag == "--initial-branch" then
+            if inline then
+                opts.initial_branch = inline
+            else
+                i = i + 1
+                opts.initial_branch = argv[i]
+            end
+        elseif flag == "--shared" then
+            opts.shared = inline or "group"
+        elseif flag == "--object-format" then
+            local format = inline
+            if not format then
+                i = i + 1
+                format = argv[i]
+            end
+            if format ~= "sha1" then
+                error("fatal: unknown object format '" .. tostring(format) .. "'", 0)
+            end
+        elseif arg:sub(1, 1) ~= "-" then
+            path = path or arg
+        end
+        i = i + 1
+    end
+    return path or ".", opts
+end
+
 Command.init = function(argv)
-    Repo.init(argv[1] or ".")
+    Repo.init(init_options(argv))
 end
 
 Command["init-db"] = function(argv)
-    Repo.init_db(argv[1] or ".")
+    Repo.init_db(init_options(argv))
 end
 
 Command.add = loadModule("lib.command.add").cli

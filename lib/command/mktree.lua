@@ -25,7 +25,7 @@ local function tree_from_mktree_entries(git_dir, entries, prefix)
         end
         rows[#rows + 1] = { name = name, mode = entry.mode, oid = entry.oid }
     end
-    table.sort(rows, function(a, b) return a.name < b.name end)
+    table.sort(rows, Objects.tree_entry_less)
     local parts = {}
     for _, entry in ipairs(rows) do
         parts[#parts + 1] = entry.mode .. " " .. entry.name .. "\0" .. Util.hex_to_bin(entry.oid)

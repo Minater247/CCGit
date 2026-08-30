@@ -3,6 +3,7 @@ local Objects = loadModule("lib.objects")
 local Refs = loadModule("lib.refs")
 local Tree = loadModule("lib.tree")
 local Worktree = loadModule("lib.worktree")
+local WorktreeState = loadModule("lib.worktree_state")
 
 local Workflow = {}
 
@@ -40,6 +41,7 @@ end
 function Workflow.apply_three_way(git_dir, base_index, ours_index, theirs_index)
     local result = {}
     local conflicts = {}
+    local stages = {}
     for _, path in ipairs(Workflow.union_paths(base_index, ours_index, theirs_index)) do
         local base = base_index[path]
         local ours = ours_index[path]
@@ -59,9 +61,31 @@ function Workflow.apply_three_way(git_dir, base_index, ours_index, theirs_index)
             local oid = Objects.write_loose(git_dir, "blob", conflict)
             result[path] = { mode = (ours and ours.mode) or (theirs and theirs.mode) or "100644", oid = oid }
             conflicts[#conflicts + 1] = path
+            stages[path] = { [1] = base, [2] = ours, [3] = theirs }
         end
     end
-    return result, conflicts
+    return result, conflicts, stages
+end
+
+function Workflow.record_unmerged(index, conflicts, stages)
+    for _, path in ipairs(conflicts) do
+        local sides = stages[path]
+        if sides then
+            index[path] = nil
+            for stage = 1, 3 do
+                local side = sides[stage]
+                if side then
+                    index[path .. "\0" .. tostring(stage)] = {
+                        mode = side.mode or "100644",
+                        oid = side.oid,
+                        path = path,
+                        stage = stage,
+                    }
+                end
+            end
+        end
+    end
+    return index
 end
 
 function Workflow.apply_commit_delta(repo, git_dir, commit_oid, reverse, no_commit)
@@ -112,23 +136,85 @@ function Workflow.apply_commit_delta(repo, git_dir, commit_oid, reverse, no_comm
         local message = reverse and ("Revert \"" .. subject .. "\"") or subject
         local tree = Tree.from_index(git_dir, result, "")
         local oid = Objects.write_commit(git_dir, tree, { head }, message, {})
-        Refs.update_head(git_dir, oid, (reverse and "revert: " or "cherry-pick: ") .. message)
         Objects.checkout_commit(repo, oid, nil, { prechecked = true })
+        Refs.update_head(git_dir, oid, (reverse and "revert: " or "cherry-pick: ") .. message)
         print("[" .. (Refs.current_branch(git_dir) or "detached HEAD") .. " " .. oid:sub(1, 7) .. "] " .. message)
         return oid
     end
 end
 
-function Workflow.snapshot_worktree_index(repo, git_dir)
+function Workflow.snapshot_worktree_index(repo, git_dir, opts)
+    opts = opts or {}
+    local index = {}
+    local changed = {}
+    local tracked = Objects.read_index(git_dir)
+    local index_modified = WorktreeState.index_modified(git_dir)
+    local files = {}
+    local states = {}
+    local has_decisive_change = false
+    Worktree.list_files(repo, "", files, nil, { git_dir = git_dir, index = tracked })
+    for _, path in ipairs(files) do
+        local entry = tracked[path]
+        if entry then
+            local state = WorktreeState.state(repo, path, entry, index_modified)
+            states[path] = state
+            if state == "modified" or state == "deleted" then
+                has_decisive_change = true
+                changed[path] = true
+            end
+        end
+    end
+    for path in pairs(tracked) do
+        if not states[path] then
+            states[path] = "deleted"
+            has_decisive_change = true
+            changed[path] = true
+        end
+    end
+    local trust_racy_clean = opts.trust_racy_clean or has_decisive_change
+    for _, path in ipairs(files) do
+        local entry = tracked[path]
+        if entry then
+            local oid = entry.oid
+            local state = states[path]
+            if state == "deleted" then
+                oid = nil
+            elseif state == "modified" then
+                oid = Objects.write_loose(git_dir, "blob", WorktreeState.content(repo, path))
+            elseif state == "check" and not trust_racy_clean then
+                local content = WorktreeState.content(repo, path)
+                local current_oid = Objects.object_oid("blob", content)
+                if current_oid ~= entry.oid then
+                    Objects.write_loose_known(git_dir, current_oid, "blob", content)
+                    changed[path] = true
+                end
+                oid = current_oid
+            end
+            if oid then
+                index[path] = { mode = entry.mode, oid = oid, size = entry.size }
+            end
+        elseif opts.include_untracked then
+            index[path] = {
+                mode = "100644",
+                oid = Objects.write_loose(git_dir, "blob", FS.read_file(FS.path_join(repo, path))),
+            }
+        end
+    end
+    return index, changed
+end
+
+function Workflow.snapshot_untracked_index(repo, git_dir)
     local index = {}
     local tracked = Objects.read_index(git_dir)
     local files = {}
     Worktree.list_files(repo, "", files, nil, { git_dir = git_dir, index = tracked })
     for _, path in ipairs(files) do
-        index[path] = {
-            mode = "100644",
-            oid = Objects.write_loose(git_dir, "blob", FS.read_file(FS.path_join(repo, path))),
-        }
+        if not tracked[path] then
+            index[path] = {
+                mode = "100644",
+                oid = Objects.write_loose(git_dir, "blob", FS.read_file(FS.path_join(repo, path))),
+            }
+        end
     end
     return index
 end

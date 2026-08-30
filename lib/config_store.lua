@@ -143,6 +143,16 @@ function Config.get(git_dir, key)
     return value
 end
 
+function Config.get_all(git_dir, key)
+    local values = {}
+    for _, entry in ipairs(Config.entries(git_dir, {})) do
+        if entry.key == key then
+            values[#values + 1] = entry.value
+        end
+    end
+    return values
+end
+
 local function section_header(section)
     local section_name, subsection = section:match("^(%w+)%.(.+)$")
     return subsection and ('[' .. section_name .. ' "' .. subsection .. '"]') or ("[" .. section .. "]")

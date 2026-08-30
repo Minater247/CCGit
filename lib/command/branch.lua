@@ -261,12 +261,21 @@ function Branch.run(args, cwd)
 
     if opts.action == "delete" then
         if #opts.values == 0 then error("branch delete requires a branch name") end
+        local head = Refs.head_oid(git_dir)
         for _, name in ipairs(opts.values) do
-            local path = FS.path_join(git_dir, opts.remotes and "refs/remotes" or "refs/heads", name)
-            if not FS.exists(path) then
+            if not opts.remotes and name == current then
+                error("error: Cannot delete branch '" .. name .. "' checked out", 0)
+            end
+            local ref = (opts.remotes and "refs/remotes/" or "refs/heads/") .. name
+            Refs.assert_name(ref)
+            local oid = Refs.read(git_dir, ref)
+            if not oid then
                 error("error: branch '" .. name .. "' not found", 0)
             end
-            FS.delete(path)
+            if not opts.force and head and head ~= "" and not History.is_ancestor(git_dir, oid, head) then
+                error("error: The branch '" .. name .. "' is not fully merged.", 0)
+            end
+            Refs.delete(git_dir, ref)
             if not opts.quiet then
                 print("Deleted branch " .. name)
             end
@@ -282,6 +291,8 @@ function Branch.run(args, cwd)
             old_name, new_name = opts.values[1], opts.values[2]
         end
         if not old_name or not new_name then error("branch " .. opts.action .. " requires a branch name") end
+        Refs.assert_name("refs/heads/" .. old_name)
+        Refs.assert_name("refs/heads/" .. new_name)
         local old_path = FS.path_join(git_dir, "refs/heads", old_name)
         local new_path = FS.path_join(git_dir, "refs/heads", new_name)
         if FS.exists(new_path) and not opts.force then
@@ -307,7 +318,8 @@ function Branch.run(args, cwd)
     local should_list = #opts.values == 0 or opts.list or opts.all or opts.remotes or opts.contains or opts.no_contains or opts.merged or opts.no_merged or opts.points_at or opts.format
     if not should_list then
         local name = opts.values[1]
-        local start = Revision.resolve(git_dir, opts.values[2] or "HEAD")
+        Refs.assert_name("refs/heads/" .. name)
+        local start = Revision.resolve_commit(git_dir, opts.values[2] or "HEAD")
         local path = FS.path_join(git_dir, "refs", "heads", name)
         if FS.exists(path) and not opts.force then
             error("fatal: a branch named '" .. name .. "' already exists", 0)

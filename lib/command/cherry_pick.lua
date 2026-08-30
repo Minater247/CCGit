@@ -12,7 +12,7 @@ function CherryPick.run(args, cwd)
         if arg == "-n" or arg == "--no-commit" then
             no_commit = true
         elseif arg:sub(1, 1) ~= "-" then
-            revs[#revs + 1] = Revision.resolve(git_dir, arg)
+            revs[#revs + 1] = Revision.resolve_commit(git_dir, arg)
         end
     end
     if #revs == 0 then

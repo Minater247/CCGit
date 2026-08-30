@@ -16,6 +16,14 @@ local function entry_ctime(entry)
     return entry.ctime, math.floor((entry.ctime_nsec or 0) / 1000000)
 end
 
+local function missing_stat(entry)
+    return (entry.ctime or 0) == 0
+        and (entry.ctime_nsec or 0) == 0
+        and (entry.mtime or 0) == 0
+        and (entry.mtime_nsec or 0) == 0
+        and (entry.size or 0) == 0
+end
+
 function WorktreeState.index_modified(git_dir)
     local path = FS.path_join(git_dir, "index")
     if not FS.exists(path) then
@@ -31,9 +39,19 @@ function WorktreeState.state(repo, path, entry, index_modified)
     end
     local attrs = FS.attributes(full)
     if entry.size and entry.size ~= (attrs.size or 0) then
+        if missing_stat(entry) then
+            return "check"
+        end
         return "modified"
     end
     if not entry.mtime then
+        return "check"
+    end
+    local mtime, mtime_ms, modified = stat_mtime(attrs)
+    local comparable_ms = (entry.mtime_nsec or 0) % 1000000 == 0
+    local entry_sec, entry_ms = entry_mtime(entry)
+    local same_mtime = entry_sec == mtime and (not comparable_ms or entry_ms == mtime_ms)
+    if not same_mtime then
         return "check"
     end
     if entry.ctime and attrs.created then
@@ -41,24 +59,19 @@ function WorktreeState.state(repo, path, entry, index_modified)
         local comparable_ctime_ms = (entry.ctime_nsec or 0) % 1000000 == 0
         local entry_ctime_sec, entry_ctime_ms = entry_ctime(entry)
         if entry_ctime_sec ~= ctime or (comparable_ctime_ms and entry_ctime_ms ~= ctime_ms) then
-            return "modified"
-        end
-    end
-    local mtime, mtime_ms, modified = stat_mtime(attrs)
-    local comparable_ms = (entry.mtime_nsec or 0) % 1000000 == 0
-    local entry_sec, entry_ms = entry_mtime(entry)
-    local same_mtime = entry_sec == mtime and (not comparable_ms or entry_ms == mtime_ms)
-    if same_mtime then
-        if index_modified and modified > index_modified then
-            return "modified"
-        elseif index_modified and modified == index_modified then
-            return "check"
-        elseif index_modified and math.floor(index_modified / 1000) == mtime then
             return "check"
         end
-        return "clean"
     end
-    return "modified"
+    if index_modified and modified > index_modified then
+        return "check"
+    elseif index_modified and modified == index_modified then
+        return "check"
+    elseif index_modified and modified < index_modified and index_modified - modified < 2000 then
+        return "check"
+    elseif index_modified and math.floor(index_modified / 1000) == mtime then
+        return "check"
+    end
+    return "clean"
 end
 
 function WorktreeState.oid(repo, path)

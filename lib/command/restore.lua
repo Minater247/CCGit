@@ -37,6 +37,8 @@ function Restore.run(args, cwd)
         local head = Refs.head_oid(git_dir)
         tree_oid = head and head ~= "" and Revision.resolve_tree(git_dir, head) or nil
     end
+    local index_updates = {}
+    local writes = {}
     for _, path in ipairs(paths) do
         local entry
         if staged then
@@ -45,24 +47,42 @@ function Restore.run(args, cwd)
             entry = tree_oid and Tree.lookup(git_dir, tree_oid, path) or index[path]
         end
         if staged and not source and not entry then
-            index[path] = nil
+            if not index[path] then
+                error("error: pathspec '" .. path .. "' did not match any file(s) known to git", 0)
+            end
+            index_updates[#index_updates + 1] = { path = path, entry = nil }
             goto continue
         end
         if not entry then
             error("error: pathspec '" .. path .. "' did not match any file(s) known to git", 0)
         end
         if staged then
-            index[path] = { mode = entry.mode, oid = entry.oid }
+            index_updates[#index_updates + 1] = { path = path, entry = { mode = entry.mode, oid = entry.oid } }
         else
             local kind, content = Objects.read_loose(git_dir, entry.oid)
             if kind ~= "blob" then
                 error(path .. " is not a file")
             end
-            FS.write_file(FS.path_join(repo, path), content)
+            writes[#writes + 1] = { path = path, content = content, oid = entry.oid }
         end
         ::continue::
     end
+    local refreshed = false
+    for _, item in ipairs(writes) do
+        FS.write_file(FS.path_join(repo, item.path), item.content)
+        local entry = index[item.path]
+        if entry and entry.oid == item.oid then
+            entry.size = #item.content
+            entry._refresh_stat = true
+            refreshed = true
+        end
+    end
     if staged then
+        for _, item in ipairs(index_updates) do
+            index[item.path] = item.entry
+        end
+        Objects.write_index(git_dir, index, repo)
+    elseif refreshed then
         Objects.write_index(git_dir, index, repo)
     end
 end

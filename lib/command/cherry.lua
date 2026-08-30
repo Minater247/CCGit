@@ -80,9 +80,9 @@ function Cherry.run(args, cwd)
             revs[#revs + 1] = arg
         end
     end
-    local upstream = Revision.resolve(git_dir, revs[1] or "HEAD")
-    local head = Revision.resolve(git_dir, revs[2] or "HEAD")
-    local limit = revs[3] and Revision.resolve(git_dir, revs[3]) or History.merge_base(git_dir, upstream, head)
+    local upstream = Revision.resolve_commit(git_dir, revs[1] or "HEAD")
+    local head = Revision.resolve_commit(git_dir, revs[2] or "HEAD")
+    local limit = revs[3] and Revision.resolve_commit(git_dir, revs[3]) or History.merge_base(git_dir, upstream, head)
     local upstream_sigs = {}
     for _, oid in ipairs(commits_between(git_dir, upstream, limit)) do
         upstream_sigs[commit_patch_signature(git_dir, oid)] = true

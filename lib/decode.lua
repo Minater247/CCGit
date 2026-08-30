@@ -1,15 +1,17 @@
-local Util = loadModule("lib.util")
-local Zlib = loadModule("lib.zlib")
-local Sha1 = loadModule("lib.sha1")
-local Progress = loadModule("lib.progress")
+local Util = loadModule("lib.util", { immediate = true })
+local Zlib = loadModule("lib.zlib", { immediate = true })
+local Sha1 = loadModule("lib.sha1", { immediate = true })
+local Progress = loadModule("lib.progress", { immediate = true })
 
 local bit = Util.bit
 local band, lshift, rshift = bit.band, bit.lshift, bit.rshift
+local byte = string.byte
+local concat = table.concat
 
 local Decode = {}
 
 local function object_oid(kind, content)
-    return Sha1.hex(kind .. " " .. tostring(#content) .. "\0" .. content)
+    return Sha1.object_hex(kind, content)
 end
 
 local type_names = {
@@ -20,13 +22,13 @@ local type_names = {
 }
 
 local function read_be32(data, pos)
-    return lshift(Util.byte(data, pos), 24) + lshift(Util.byte(data, pos + 1), 16) + lshift(Util.byte(data, pos + 2), 8) + Util.byte(data, pos + 3)
+    return lshift(byte(data, pos) or 0, 24) + lshift(byte(data, pos + 1) or 0, 16) + lshift(byte(data, pos + 2) or 0, 8) + (byte(data, pos + 3) or 0)
 end
 
 local function read_varint(buf, p)
     local n, shift = 0, 0
     while true do
-        local b = Util.byte(buf, p)
+        local b = byte(buf, p) or 0
         p = p + 1
         n = n + lshift(band(b, 0x7f), shift)
         if band(b, 0x80) == 0 then
@@ -43,34 +45,41 @@ local function apply_delta(base, delta, progress)
     local out = {}
     local out_len = 0
     while p <= #delta do
-        local cmd = Util.byte(delta, p)
+        local cmd = byte(delta, p) or 0
         p = p + 1
         if band(cmd, 0x80) ~= 0 then
             local cp_off, cp_size = 0, 0
-            if band(cmd, 0x01) ~= 0 then cp_off = cp_off + Util.byte(delta, p); p = p + 1 end
-            if band(cmd, 0x02) ~= 0 then cp_off = cp_off + lshift(Util.byte(delta, p), 8); p = p + 1 end
-            if band(cmd, 0x04) ~= 0 then cp_off = cp_off + lshift(Util.byte(delta, p), 16); p = p + 1 end
-            if band(cmd, 0x08) ~= 0 then cp_off = cp_off + lshift(Util.byte(delta, p), 24); p = p + 1 end
-            if band(cmd, 0x10) ~= 0 then cp_size = cp_size + Util.byte(delta, p); p = p + 1 end
-            if band(cmd, 0x20) ~= 0 then cp_size = cp_size + lshift(Util.byte(delta, p), 8); p = p + 1 end
-            if band(cmd, 0x40) ~= 0 then cp_size = cp_size + lshift(Util.byte(delta, p), 16); p = p + 1 end
+            if band(cmd, 0x01) ~= 0 then cp_off = cp_off + (byte(delta, p) or 0); p = p + 1 end
+            if band(cmd, 0x02) ~= 0 then cp_off = cp_off + lshift(byte(delta, p) or 0, 8); p = p + 1 end
+            if band(cmd, 0x04) ~= 0 then cp_off = cp_off + lshift(byte(delta, p) or 0, 16); p = p + 1 end
+            if band(cmd, 0x08) ~= 0 then cp_off = cp_off + lshift(byte(delta, p) or 0, 24); p = p + 1 end
+            if band(cmd, 0x10) ~= 0 then cp_size = cp_size + (byte(delta, p) or 0); p = p + 1 end
+            if band(cmd, 0x20) ~= 0 then cp_size = cp_size + lshift(byte(delta, p) or 0, 8); p = p + 1 end
+            if band(cmd, 0x40) ~= 0 then cp_size = cp_size + lshift(byte(delta, p) or 0, 16); p = p + 1 end
             if cp_size == 0 then cp_size = 0x10000 end
-            out[#out + 1] = base:sub(cp_off + 1, cp_off + cp_size)
-            out_len = out_len + cp_size
+            local chunk = base:sub(cp_off + 1, cp_off + cp_size)
+            if #chunk ~= cp_size then
+                error("delta copy runs past the end of the base object")
+            end
+            out[#out + 1] = chunk
+            out_len = out_len + #chunk
         elseif cmd ~= 0 then
-            out[#out + 1] = delta:sub(p, p + cmd - 1)
-            out_len = out_len + cmd
+            local chunk = delta:sub(p, p + cmd - 1)
+            if #chunk ~= cmd then
+                error("delta insert runs past the end of the delta")
+            end
+            out[#out + 1] = chunk
+            out_len = out_len + #chunk
             p = p + cmd
         else
             error("invalid zero delta opcode")
         end
         Progress.maybe(progress or Decode)
     end
-    local result = table.concat(out)
     if out_len ~= target_size then
         error("delta target size mismatch")
     end
-    return result
+    return concat(out)
 end
 
 function Decode.parse_pack(data, progress)
@@ -91,13 +100,13 @@ function Decode.parse_pack(data, progress)
 
     for i = 1, count do
         local offset = pos
-        local c = Util.byte(data, pos)
+        local c = byte(data, pos) or 0
         pos = pos + 1
         local obj_type = band(rshift(c, 4), 7)
         local size = band(c, 15)
         local shift = 4
         while band(c, 0x80) ~= 0 do
-            c = Util.byte(data, pos)
+            c = byte(data, pos) or 0
             pos = pos + 1
             size = size + lshift(band(c, 0x7f), shift)
             shift = shift + 7
@@ -107,11 +116,11 @@ function Decode.parse_pack(data, progress)
         local base_oid
         if obj_type == 6 then
             delta_total = delta_total + 1
-            local b = Util.byte(data, pos)
+            local b = byte(data, pos) or 0
             pos = pos + 1
             base_offset = band(b, 0x7f)
             while band(b, 0x80) ~= 0 do
-                b = Util.byte(data, pos)
+                b = byte(data, pos) or 0
                 pos = pos + 1
                 base_offset = lshift(base_offset + 1, 7) + band(b, 0x7f)
             end
@@ -174,7 +183,7 @@ function Decode.parse_pack(data, progress)
             end
             local base_kind, base_content = resolve(base)
             entry.kind = base_kind
-            entry.content = apply_delta(base_content, entry.content, progress)
+            entry.content = apply_delta(base_content, entry.content, progress, true)
             resolved_deltas = resolved_deltas + 1
             if progress then
                 progress:resolving(resolved_deltas, delta_total)
@@ -212,13 +221,13 @@ local function parse_pack_entries(data, progress)
 
     for i = 1, count do
         local offset = pos
-        local c = Util.byte(data, pos)
+        local c = byte(data, pos) or 0
         pos = pos + 1
         local obj_type = band(rshift(c, 4), 7)
         local size = band(c, 15)
         local shift = 4
         while band(c, 0x80) ~= 0 do
-            c = Util.byte(data, pos)
+            c = byte(data, pos) or 0
             pos = pos + 1
             size = size + lshift(band(c, 0x7f), shift)
             shift = shift + 7
@@ -228,11 +237,11 @@ local function parse_pack_entries(data, progress)
         local base_oid
         if obj_type == 6 then
             delta_total = delta_total + 1
-            local b = Util.byte(data, pos)
+            local b = byte(data, pos) or 0
             pos = pos + 1
             base_offset = band(b, 0x7f)
             while band(b, 0x80) ~= 0 do
-                b = Util.byte(data, pos)
+                b = byte(data, pos) or 0
                 pos = pos + 1
                 base_offset = lshift(base_offset + 1, 7) + band(b, 0x7f)
             end
@@ -244,13 +253,14 @@ local function parse_pack_entries(data, progress)
         end
 
         local compressed_pos = pos
-        local _, consumed = Zlib.inflate(data, pos)
+        local raw_content, consumed = Zlib.inflate(data, pos)
         pos = pos + consumed
         local entry = {
             offset = offset,
             pack_type = obj_type,
             size = size,
             compressed_pos = compressed_pos,
+            raw_content = raw_content,
             base_offset = base_offset,
             base_oid = base_oid,
         }
@@ -265,13 +275,14 @@ local function parse_pack_entries(data, progress)
     return entries, by_offset, delta_total
 end
 
-local function resolve_pack_entries(data, entries, by_offset, delta_total, progress)
+local function resolve_pack_entries(data, entries, by_offset, delta_total, progress, opts)
+    opts = opts or {}
     local by_oid = {}
     local resolved_deltas = 0
     local resolve
 
     local function inflate_entry(entry)
-        return Zlib.inflate(data, entry.compressed_pos)
+        return entry.content or entry.raw_content or Zlib.inflate(data, entry.compressed_pos)
     end
 
     local function find_by_oid(oid)
@@ -292,6 +303,9 @@ local function resolve_pack_entries(data, entries, by_offset, delta_total, progr
 
     resolve = function(entry)
         if entry.oid then
+            if entry.content then
+                return entry.kind, entry.content, entry.oid
+            end
             if entry.resolved_content then
                 return entry.kind, entry.resolved_content, entry.oid
             end
@@ -304,7 +318,8 @@ local function resolve_pack_entries(data, entries, by_offset, delta_total, progr
                 error("thin pack references missing base")
             end
             local base_kind, base_content = resolve(base)
-            return base_kind, apply_delta(base_content, content, progress), entry.oid
+            local resolved = apply_delta(base_content, content, progress, true)
+            return base_kind, resolved, entry.oid
         end
         entry.resolving = true
         local content = inflate_entry(entry)
@@ -327,6 +342,10 @@ local function resolve_pack_entries(data, entries, by_offset, delta_total, progr
             entry.resolved_content = content
         end
         entry.oid = object_oid(entry.kind, content)
+        if opts.keep_content then
+            entry.content = content
+        end
+        entry.raw_content = nil
         by_oid[entry.oid] = entry
         entry.resolving = nil
         return entry.kind, content, entry.oid
@@ -337,14 +356,18 @@ local function resolve_pack_entries(data, entries, by_offset, delta_total, progr
         Progress.maybe(progress or Decode)
     end
     for i = 1, #entries do
+        if not opts.keep_content then
+            entries[i].content = nil
+        end
         entries[i].resolved_content = nil
+        entries[i].raw_content = nil
     end
     return by_oid
 end
 
-function Decode.index_pack(data, progress)
+function Decode.index_pack(data, progress, opts)
     local entries, by_offset, delta_total = parse_pack_entries(data, progress)
-    resolve_pack_entries(data, entries, by_offset, delta_total, progress)
+    resolve_pack_entries(data, entries, by_offset, delta_total, progress, opts)
     return entries
 end
 
@@ -380,13 +403,13 @@ end
 
 local function parse_pack_entry_header(data, offset)
     local pos = offset
-    local c = Util.byte(data, pos)
+    local c = byte(data, pos) or 0
     pos = pos + 1
     local obj_type = band(rshift(c, 4), 7)
     local size = band(c, 15)
     local shift = 4
     while band(c, 0x80) ~= 0 do
-        c = Util.byte(data, pos)
+        c = byte(data, pos) or 0
         pos = pos + 1
         size = size + lshift(band(c, 0x7f), shift)
         shift = shift + 7
@@ -395,11 +418,11 @@ local function parse_pack_entry_header(data, offset)
     local base_offset
     local base_oid
     if obj_type == 6 then
-        local b = Util.byte(data, pos)
+        local b = byte(data, pos) or 0
         pos = pos + 1
         base_offset = band(b, 0x7f)
         while band(b, 0x80) ~= 0 do
-            b = Util.byte(data, pos)
+            b = byte(data, pos) or 0
             pos = pos + 1
             base_offset = lshift(base_offset + 1, 7) + band(b, 0x7f)
         end
@@ -419,7 +442,7 @@ local function parse_pack_entry_header(data, offset)
     }
 end
 
-function Decode.read_object_at(data, offset, oid, oid_to_offset, progress)
+function Decode.read_object_at(data, offset, oid, oid_to_offset, progress, verify)
     local cache = {}
     local resolve
     resolve = function(entry_offset)
@@ -446,7 +469,7 @@ function Decode.read_object_at(data, offset, oid, oid_to_offset, progress)
     end
 
     local kind, content = resolve(offset)
-    if oid and object_oid(kind, content) ~= oid then
+    if verify and oid and object_oid(kind, content) ~= oid then
         error("packed object checksum mismatch " .. oid)
     end
     return kind, content

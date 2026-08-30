@@ -80,12 +80,12 @@ function NativeFS.open(path, mode)
 end
 
 function NativeFS.attributes(path)
-    local h = io.popen("stat -f '%c %m %d %i %u %g %z' " .. Util.shell_quote(path) .. " 2>/dev/null")
+    local h = io.popen("stat -f '%Fc %Fm %d %i %u %g %z' " .. Util.shell_quote(path) .. " 2>/dev/null")
     if h then
         local line = h:read("*l")
         h:close()
         if line then
-            local ctime, mtime, dev, ino, uid, gid, size = line:match("^(%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+)$")
+            local ctime, mtime, dev, ino, uid, gid, size = line:match("^([%d%.]+) ([%d%.]+) (%d+) (%d+) (%d+) (%d+) (%d+)$")
             if ctime then
                 return {
                     created = tonumber(ctime) * 1000,
@@ -170,6 +170,51 @@ function FS.write_file(path, data)
     local f = FS.open(path, "wb")
     f:write(data)
     f:close()
+end
+
+function FS.delete_recursive(path)
+    if FS.isDir(path) then
+        for _, name in ipairs(FS.list(path)) do
+            FS.delete_recursive(FS.path_join(path, name))
+        end
+    end
+    FS.delete(path)
+end
+
+function FS.prune_empty_dirs(root, rel)
+    local parts = {}
+    for part in tostring(rel or ""):gmatch("[^/]+") do
+        parts[#parts + 1] = part
+    end
+    for i = #parts - 1, 1, -1 do
+        local dir = root
+        for j = 1, i do
+            dir = FS.path_join(dir, parts[j])
+        end
+        if not FS.isDir(dir) or #FS.list(dir) > 0 then
+            return
+        end
+        FS.delete(dir)
+    end
+end
+
+function FS.clear_obstruction(root, rel)
+    local parts = {}
+    for part in tostring(rel or ""):gmatch("[^/]+") do
+        parts[#parts + 1] = part
+    end
+    local current = root
+    for i = 1, #parts - 1 do
+        current = FS.path_join(current, parts[i])
+        if FS.exists(current) and not FS.isDir(current) then
+            FS.delete(current)
+            return
+        end
+    end
+    local target = FS.path_join(root, rel)
+    if FS.isDir(target) then
+        FS.delete_recursive(target)
+    end
 end
 
 return FS

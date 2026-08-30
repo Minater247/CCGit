@@ -1,4 +1,5 @@
 local Objects = loadModule("lib.objects")
+local FS = loadModule("lib.fs")
 local Path = loadModule("lib.path")
 local Revision = loadModule("lib.revision")
 
@@ -17,6 +18,9 @@ function CommitTree.run(args, cwd)
             i = i + 1
         elseif arg == "-m" then
             message = args[i + 1] or ""
+            i = i + 1
+        elseif arg == "-F" then
+            message = FS.read_file(Path.resolve_from(cwd, args[i + 1]))
             i = i + 1
         elseif arg:sub(1, 1) ~= "-" and not tree then
             tree = Revision.resolve_tree(git_dir, arg)

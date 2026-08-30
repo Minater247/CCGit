@@ -1,17 +1,38 @@
 local Util = {}
+local string_byte = string.byte
+local string_char = string.char
+local table_concat = table.concat
+
+local hex_byte = {}
+for i = 0, 255 do
+    hex_byte[i] = string.format("%02x", i)
+end
 
 function Util.make_bit()
     if bit32 then
-        return bit32
+        return {
+            band = bit32.band,
+            bor = bit32.bor,
+            bxor = bit32.bxor,
+            bxor3 = bit32.bxor,
+            bxor4 = bit32.bxor,
+            bnot = bit32.bnot,
+            lshift = bit32.lshift,
+            rshift = bit32.rshift,
+            lrotate = bit32.lrotate,
+        }
     end
     local ok, ops = pcall(function()
         return {
             band = assert(load("return function(a,b) return (a & b) & 0xffffffff end"))(),
             bor = assert(load("return function(a,b) return (a | b) & 0xffffffff end"))(),
             bxor = assert(load("return function(a,b) return (a ~ b) & 0xffffffff end"))(),
+            bxor3 = assert(load("return function(a,b,c) return (a ~ b ~ c) & 0xffffffff end"))(),
+            bxor4 = assert(load("return function(a,b,c,d) return (a ~ b ~ c ~ d) & 0xffffffff end"))(),
             bnot = assert(load("return function(a) return (~a) & 0xffffffff end"))(),
             lshift = assert(load("return function(a,b) return (a << b) & 0xffffffff end"))(),
             rshift = assert(load("return function(a,b) return (a & 0xffffffff) >> b end"))(),
+            lrotate = assert(load("return function(a,b) b = b & 31; a = a & 0xffffffff; return ((a << b) | (a >> ((32 - b) & 31))) & 0xffffffff end"))(),
         }
     end)
     if ok then
@@ -23,19 +44,25 @@ end
 Util.bit = Util.make_bit()
 
 function Util.byte(s, i)
-    return string.byte(s, i, i) or 0
+    return string_byte(s, i, i) or 0
 end
 
 function Util.hex_to_bin(hex)
-    return (hex:gsub("..", function(cc)
-        return string.char(tonumber(cc, 16))
-    end))
+    local out = {}
+    local n = 0
+    for i = 1, #hex, 2 do
+        n = n + 1
+        out[n] = string_char(tonumber(hex:sub(i, i + 1), 16))
+    end
+    return table_concat(out)
 end
 
 function Util.bin_to_hex(bin)
-    return (bin:gsub(".", function(c)
-        return string.format("%02x", string.byte(c))
-    end))
+    local out = {}
+    for i = 1, #bin do
+        out[i] = hex_byte[string_byte(bin, i)]
+    end
+    return table_concat(out)
 end
 
 function Util.base64(data)

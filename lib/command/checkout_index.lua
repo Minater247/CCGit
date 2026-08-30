@@ -39,12 +39,13 @@ function CheckoutIndex.run(args, cwd)
     if #selected == 0 then
         error("usage: git checkout-index [-a] [-f] [--prefix=<prefix>] [--] <file>...")
     end
+    local writes = {}
     for _, path in ipairs(selected) do
         local entry = index[path]
         if not entry then
             error("git checkout-index: " .. path .. " is not in the cache", 0)
         end
-        local dest = FS.path_join(repo, prefix .. path)
+        local dest = Path.resolve_inside(repo, prefix .. path)
         if FS.exists(dest) and not force then
             error(dest .. " already exists")
         end
@@ -52,7 +53,10 @@ function CheckoutIndex.run(args, cwd)
         if kind ~= "blob" then
             error(path .. " is not a blob")
         end
-        FS.write_file(dest, content)
+        writes[#writes + 1] = { dest = dest, content = content }
+    end
+    for _, item in ipairs(writes) do
+        FS.write_file(item.dest, item.content)
         Progress.maybe(CheckoutIndex)
     end
 end

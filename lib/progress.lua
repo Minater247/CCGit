@@ -56,9 +56,14 @@ end
 
 function Progress.maybe(state, step)
     step = step or 1
-    state._yield_count = (state._yield_count or 0) + step
+    local count = (state._yield_count or 0) + step
+    if count < 4096 and state._last_yield_ms then
+        state._yield_count = count
+        return
+    end
+    state._yield_count = count
     local t = now_ms()
-    if state._yield_count >= 4096 or not state._last_yield_ms or t - state._last_yield_ms >= 50 then
+    if count >= 4096 or not state._last_yield_ms or t - state._last_yield_ms >= 50 then
         state._yield_count = 0
         state._last_yield_ms = t
         Progress.yield()

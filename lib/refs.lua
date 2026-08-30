@@ -4,6 +4,76 @@ local ConfigStore = loadModule("lib.config_store")
 
 local Refs = {}
 
+local pseudo_refs = {
+    HEAD = true,
+    ORIG_HEAD = true,
+    FETCH_HEAD = true,
+    MERGE_HEAD = true,
+    CHERRY_PICK_HEAD = true,
+    REVERT_HEAD = true,
+    BISECT_HEAD = true,
+}
+
+function Refs.name_error(ref)
+    ref = tostring(ref or "")
+    if ref == "" then
+        return "empty ref name"
+    end
+    if pseudo_refs[ref] then
+        return nil
+    end
+    if ref:sub(1, 5) ~= "refs/" then
+        return "ref name must start with 'refs/'"
+    end
+    if ref:sub(-1) == "/" or ref:find("//", 1, true) then
+        return "ref name has an empty path component"
+    end
+    if ref:sub(-5) == ".lock" then
+        return "ref name ends with '.lock'"
+    end
+    if ref:find("%.%.") then
+        return "ref name contains '..'"
+    end
+    if ref:find("@{", 1, true) then
+        return "ref name contains '@{'"
+    end
+    if ref:sub(-1) == "." then
+        return "ref name ends with '.'"
+    end
+    for _, bad in ipairs({ " ", "~", "^", ":", "?", "*", "[", "\\" }) do
+        if ref:find(bad, 1, true) then
+            return "ref name contains '" .. bad .. "'"
+        end
+    end
+    for i = 1, #ref do
+        local b = ref:byte(i)
+        if b < 32 or b == 127 then
+            return "ref name contains a control character"
+        end
+    end
+    for component in ref:gmatch("[^/]+") do
+        if component:sub(1, 1) == "." then
+            return "ref name has a component starting with '.'"
+        end
+        if component:sub(-5) == ".lock" then
+            return "ref name has a component ending with '.lock'"
+        end
+    end
+    return nil
+end
+
+function Refs.valid_name(ref)
+    return Refs.name_error(ref) == nil
+end
+
+function Refs.assert_name(ref)
+    local reason = Refs.name_error(ref)
+    if reason then
+        error("fatal: '" .. tostring(ref) .. "' is not a valid ref name: " .. reason, 0)
+    end
+    return ref
+end
+
 function Refs.read_packed(git_dir)
     local packed = {}
     local path = FS.path_join(git_dir, "packed-refs")
@@ -22,6 +92,9 @@ function Refs.read_packed(git_dir)
 end
 
 function Refs.read(git_dir, ref)
+    if not Refs.valid_name(ref) then
+        return nil
+    end
     local path = FS.path_join(git_dir, ref)
     if FS.exists(path) then
         return Util.trim_newline(FS.read_file(path))
@@ -55,6 +128,7 @@ function Refs.append_reflog(git_dir, ref, old_oid, new_oid, message)
     if not ref or ref == "" then
         return
     end
+    Refs.assert_name(ref)
     old_oid = old_oid or Refs.zero_oid()
     new_oid = new_oid or Refs.zero_oid()
     local line = old_oid .. " " .. new_oid .. " " .. Refs.reflog_ident(git_dir) .. " " .. tostring(Util.unix_time()) .. " +0000"
@@ -68,9 +142,39 @@ function Refs.append_reflog(git_dir, ref, old_oid, new_oid, message)
 end
 
 function Refs.write(git_dir, ref, oid, message)
+    Refs.assert_name(ref)
     local old = Refs.read(git_dir, ref) or Refs.zero_oid()
     FS.write_file(FS.path_join(git_dir, ref), oid .. "\n")
     Refs.append_reflog(git_dir, ref, old, oid, message)
+end
+
+function Refs.delete(git_dir, ref)
+    Refs.assert_name(ref)
+    FS.delete(FS.path_join(git_dir, ref))
+    local path = FS.path_join(git_dir, "packed-refs")
+    if not FS.exists(path) then
+        return
+    end
+    local rows = {}
+    local skip_peeled = false
+    local changed = false
+    for _, line in ipairs(Util.split_lines(FS.read_file(path))) do
+        if skip_peeled and line:match("^%^") then
+            changed = true
+        else
+            skip_peeled = false
+            local _, packed_ref = line:match("^(%x+)%s+(.+)$")
+            if packed_ref == ref then
+                skip_peeled = true
+                changed = true
+            elseif line ~= "" then
+                rows[#rows + 1] = line
+            end
+        end
+    end
+    if changed then
+        FS.write_file(path, table.concat(rows, "\n") .. (#rows > 0 and "\n" or ""))
+    end
 end
 
 function Refs.update_head(git_dir, oid, message)

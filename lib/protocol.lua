@@ -1,5 +1,7 @@
 local Util = loadModule("lib.util")
 
+local Refs = loadModule("lib.refs")
+
 local Protocol = {}
 
 function Protocol.pkt_line(payload)
@@ -43,7 +45,7 @@ function Protocol.parse_info_refs(body)
             end
             payload = payload:gsub("[\r\n]+$", "")
             local oid, ref = payload:match("^(%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x) (.+)$")
-            if oid and ref then
+            if oid and ref and (ref == "HEAD" or Refs.valid_name(ref) or ref:match("%^{}$")) then
                 refs[ref] = oid
             end
         end

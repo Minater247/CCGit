@@ -6,16 +6,18 @@ local Decode = loadModule("lib.decode")
 local Progress = loadModule("lib.progress")
 local ConfigStore = loadModule("lib.config_store")
 local Refs = loadModule("lib.refs")
+local Path = loadModule("lib.path")
 
 local Objects = {}
 local pack_cache = {}
+local string_byte = string.byte
 
 function Objects.repo_git_dir(repo)
     return FS.path_join(repo, ".git")
 end
 
 function Objects.object_oid(kind, content)
-    return Sha1.hex(kind .. " " .. tostring(#content) .. "\0" .. content)
+    return Sha1.object_hex(kind, content)
 end
 
 function Objects.loose_path(git_dir, oid)
@@ -61,6 +63,45 @@ end
 
 local function read_u64_be(data, pos)
     return read_u32_be(data, pos) * 4294967296 + read_u32_be(data, pos + 4)
+end
+
+local function write_u32_be(n)
+    n = math.floor(n or 0)
+    return string.char(
+        math.floor(n / 16777216) % 256,
+        math.floor(n / 65536) % 256,
+        math.floor(n / 256) % 256,
+        n % 256
+    )
+end
+
+local crc32_table
+
+local function crc32(data, first, last)
+    if not crc32_table then
+        local bxor, band, rshift = Util.bit.bxor, Util.bit.band, Util.bit.rshift
+        crc32_table = {}
+        for i = 0, 255 do
+            local c = i
+            for _ = 1, 8 do
+                if band(c, 1) ~= 0 then
+                    c = bxor(0xedb88320, rshift(c, 1))
+                else
+                    c = rshift(c, 1)
+                end
+            end
+            crc32_table[i] = c
+        end
+    end
+    local bxor, band, rshift = Util.bit.bxor, Util.bit.band, Util.bit.rshift
+    local crc = 0xffffffff
+    first = first or 1
+    last = last or #data
+    for i = first, last do
+        local b = string_byte(data, i) or 0
+        crc = bxor(rshift(crc, 8), crc32_table[band(bxor(crc, b), 0xff)])
+    end
+    return bxor(crc, 0xffffffff)
 end
 
 local function parse_pack_index(data)
@@ -143,12 +184,121 @@ function Objects.read_packed(git_dir, oid)
     return Decode.read_object_at(pack_info.data, pack_info.oid_to_offset[oid], oid, pack_info.oid_to_offset)
 end
 
+function Objects.read_packed_verified(git_dir, oid)
+    local cache = repo_pack_cache(git_dir)
+    local pack_info = cache.oid_to_pack[oid]
+    if not pack_info then
+        return nil
+    end
+    if not pack_info.data then
+        pack_info.data = FS.read_file(pack_info.pack_path)
+    end
+    return Decode.read_object_at(pack_info.data, pack_info.oid_to_offset[oid], oid, pack_info.oid_to_offset, nil, true)
+end
+
+function Objects.resolve_prefix(git_dir, prefix)
+    prefix = tostring(prefix or ""):lower()
+    local seen, out = {}, {}
+    local function add(oid)
+        if #oid == 40 and oid:sub(1, #prefix) == prefix and not seen[oid] then
+            seen[oid] = true
+            out[#out + 1] = oid
+        end
+    end
+    local objects_dir = FS.path_join(git_dir, "objects")
+    local fanouts = {}
+    if #prefix >= 2 then
+        fanouts[1] = prefix:sub(1, 2)
+    elseif FS.exists(objects_dir) then
+        for _, name in ipairs(FS.list(objects_dir)) do
+            if name:match("^%x%x$") then
+                fanouts[#fanouts + 1] = name
+            end
+        end
+    end
+    for _, fanout in ipairs(fanouts) do
+        local dir = FS.path_join(objects_dir, fanout)
+        if FS.exists(dir) then
+            for _, name in ipairs(FS.list(dir)) do
+                add(fanout .. name)
+            end
+        end
+    end
+    for oid in pairs(repo_pack_cache(git_dir).oid_to_pack) do
+        add(oid)
+    end
+    table.sort(out)
+    return out
+end
+
+function Objects.exists(git_dir, oid)
+    if Objects.has_loose(git_dir, oid) then
+        return true
+    end
+    return repo_pack_cache(git_dir).oid_to_pack[oid] ~= nil
+end
+
 function Objects.write_pack_entries_loose(git_dir, pack, entries, progress)
     for _, entry in ipairs(entries) do
         local kind, content = Decode.read_object(pack, entries, entry.oid, progress)
         Objects.write_loose_known(git_dir, entry.oid, kind, content)
         Progress.maybe(progress or Objects)
     end
+end
+
+function Objects.write_pack(git_dir, pack, entries, progress)
+    local sorted_by_offset = {}
+    for i = 1, #entries do
+        sorted_by_offset[i] = entries[i]
+    end
+    table.sort(sorted_by_offset, function(a, b) return a.offset < b.offset end)
+    local object_end = {}
+    for i, entry in ipairs(sorted_by_offset) do
+        local next_entry = sorted_by_offset[i + 1]
+        object_end[entry] = next_entry and (next_entry.offset - 1) or (#pack - 20)
+    end
+
+    local rows = {}
+    for i = 1, #entries do
+        local entry = entries[i]
+        local native_offset = entry.offset - 1
+        if native_offset >= 2147483648 then
+            error("pack index offsets above 2GiB are not supported")
+        end
+        rows[i] = {
+            oid = entry.oid,
+            offset = native_offset,
+            crc = crc32(pack, entry.offset, object_end[entry]),
+        }
+    end
+    table.sort(rows, function(a, b) return a.oid < b.oid end)
+
+    local idx = { "\255tOc", write_u32_be(2) }
+    local cumulative = 0
+    local row_index = 1
+    for first_byte = 0, 255 do
+        while row_index <= #rows and tonumber(rows[row_index].oid:sub(1, 2), 16) == first_byte do
+            cumulative = cumulative + 1
+            row_index = row_index + 1
+        end
+        idx[#idx + 1] = write_u32_be(cumulative)
+    end
+    for _, row in ipairs(rows) do idx[#idx + 1] = Util.hex_to_bin(row.oid) end
+    for _, row in ipairs(rows) do idx[#idx + 1] = write_u32_be(row.crc) end
+    for _, row in ipairs(rows) do idx[#idx + 1] = write_u32_be(row.offset) end
+
+    local pack_checksum = pack:sub(-20)
+    idx[#idx + 1] = pack_checksum
+    local idx_body = table.concat(idx)
+    local idx_data = idx_body .. Sha1.binary(idx_body)
+    local pack_name = "pack-" .. Util.bin_to_hex(pack_checksum)
+    local pack_dir = FS.path_join(git_dir, "objects", "pack")
+    FS.ensure_dir(pack_dir)
+    FS.write_file(FS.path_join(pack_dir, pack_name .. ".pack"), pack)
+    FS.write_file(FS.path_join(pack_dir, pack_name .. ".idx"), idx_data)
+    pack_cache[git_dir] = nil
+    Progress.maybe(progress or Objects)
+    return pack_name
 end
 
 function Objects.parse_commit(content)
@@ -161,6 +311,10 @@ function Objects.parse_commit(content)
             commit.tree = v
         elseif k == "parent" then
             commit.parents[#commit.parents + 1] = v
+        elseif k == "author" then
+            commit.author = v
+        elseif k == "committer" then
+            commit.committer = v
         end
     end
     return commit
@@ -178,18 +332,43 @@ function Objects.write_commit(git_dir, tree, parents, message, opts)
             parts[#parts + 1] = "parent " .. parent .. "\n"
         end
     end
-    parts[#parts + 1] = "author " .. ident .. "\n"
-    parts[#parts + 1] = "committer " .. ident .. "\n\n"
+    parts[#parts + 1] = "author " .. (opts.author or ident) .. "\n"
+    parts[#parts + 1] = "committer " .. (opts.committer or ident) .. "\n\n"
     parts[#parts + 1] = message:gsub("\n*$", "") .. "\n"
     return Objects.write_loose(git_dir, "commit", table.concat(parts))
 end
 
-function Objects.parse_tree(content)
+function Objects.parse_tag(content)
+    local meta, message = content:match("^(.-)\n\n(.*)$")
+    meta = meta or content
+    local tag = { message = message or "" }
+    for _, line in ipairs(Util.split_lines(meta)) do
+        local k, v = line:match("^(%S+) (.*)$")
+        if k == "object" then
+            tag.object = v
+        elseif k == "type" then
+            tag.kind = v
+        elseif k == "tag" then
+            tag.name = v
+        elseif k == "tagger" then
+            tag.tagger = v
+        end
+    end
+    return tag
+end
+
+function Objects.parse_tree_raw(content)
     local entries = {}
     local pos = 1
     while pos <= #content do
         local sp = content:find(" ", pos, true)
+        if not sp then
+            error("malformed tree object: missing mode separator")
+        end
         local nul = content:find("\0", sp + 1, true)
+        if not nul or nul + 20 > #content then
+            error("malformed tree object: truncated entry")
+        end
         entries[#entries + 1] = {
             mode = content:sub(pos, sp - 1),
             name = content:sub(sp + 1, nul - 1),
@@ -199,6 +378,48 @@ function Objects.parse_tree(content)
         Progress.maybe(Objects)
     end
     return entries
+end
+
+function Objects.tree_name_error(name)
+    if name == nil or name == "" then
+        return "empty name"
+    end
+    if name == "." or name == ".." then
+        return "contains '" .. name .. "'"
+    end
+    if name:find("/", 1, true) then
+        return "contains '/'"
+    end
+    if name:find("\0", 1, true) then
+        return "contains a NUL byte"
+    end
+    local lowered = name:lower()
+    if lowered == ".git" or lowered:match("^%.git%.*$") then
+        return "contains '" .. name .. "'"
+    end
+    return nil
+end
+
+function Objects.parse_tree(content)
+    local entries = Objects.parse_tree_raw(content)
+    for _, entry in ipairs(entries) do
+        local reason = Objects.tree_name_error(entry.name)
+        if reason then
+            error("fatal: invalid tree entry name: " .. reason, 0)
+        end
+    end
+    return entries
+end
+
+function Objects.tree_sort_key(name, mode)
+    if mode == "40000" or mode == "040000" then
+        return name .. "/"
+    end
+    return name
+end
+
+function Objects.tree_entry_less(a, b)
+    return Objects.tree_sort_key(a.name, a.mode) < Objects.tree_sort_key(b.name, b.mode)
 end
 
 local function be32(data, pos)
@@ -213,7 +434,7 @@ local function be16(data, pos)
 end
 
 local function pack32(n)
-    n = n or 0
+    n = math.floor(n or 0)
     return string.char(
         math.floor(n / 16777216) % 256,
         math.floor(n / 65536) % 256,
@@ -223,7 +444,7 @@ local function pack32(n)
 end
 
 local function pack16(n)
-    n = n or 0
+    n = math.floor(n or 0)
     return string.char(math.floor(n / 256) % 256, n % 256)
 end
 
@@ -269,6 +490,7 @@ function Objects.read_index(git_dir)
         local size = be32(data, pos + 36)
         local oid = Util.bin_to_hex(data:sub(pos + 40, pos + 59))
         local flags = be16(data, pos + 60)
+        local stage = math.floor((flags % 16384) / 4096)
         local extended
         pos = pos + 62
         if (flags % 32768) >= 16384 and version >= 3 then
@@ -281,9 +503,11 @@ function Objects.read_index(git_dir)
         local entry_len = pos - entry_start
         local pad = (8 - (entry_len % 8)) % 8
         pos = pos + pad
-        index[name] = {
+        index[stage == 0 and name or (name .. "\0" .. tostring(stage))] = {
             mode = format_mode(mode),
             oid = oid,
+            path = name,
+            stage = stage,
             ctime = ctime,
             ctime_nsec = ctime_nsec,
             mtime = mtime,
@@ -355,9 +579,15 @@ end
 function Objects.write_index(git_dir, index, repo, requested_version)
     local rows = {}
     for p, e in pairs(index) do
-        rows[#rows + 1] = { path = p, entry = e }
+        local stage = e.stage or 0
+        rows[#rows + 1] = { path = stage > 0 and (e.path or p) or p, stage = stage, entry = e }
     end
-    table.sort(rows, function(a, b) return a.path < b.path end)
+    table.sort(rows, function(a, b)
+        if a.path ~= b.path then
+            return a.path < b.path
+        end
+        return a.stage < b.stage
+    end)
     local version = requested_version or 2
     if version ~= 2 and version ~= 3 then
         error("unsupported git index version " .. tostring(version))
@@ -374,8 +604,8 @@ function Objects.write_index(git_dir, index, repo, requested_version)
         local entry = row.entry
         local mode = parse_octal(entry.mode or "100644")
         local stat = read_index_stat(repo, path, entry)
-        local size = entry.size or stat.size or 0
-        local flags = math.min(#path, 4095)
+        local size = stat.size or entry.size or 0
+        local flags = math.min(#path, 4095) + ((row.stage or 0) * 4096)
         if entry.assume_unchanged then
             flags = flags + 32768
         end
@@ -410,6 +640,25 @@ function Objects.write_index(git_dir, index, repo, requested_version)
     end
     local body = table.concat(parts)
     FS.write_file(FS.path_join(git_dir, "index"), body .. Sha1.binary(body))
+end
+
+function Objects.unmerged_paths(index)
+    local seen = {}
+    local out = {}
+    for _, entry in pairs(index) do
+        local stage = entry.stage or 0
+        local path = entry.path
+        if stage > 0 and path and not seen[path] then
+            seen[path] = true
+            out[#out + 1] = path
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+function Objects.has_unmerged(index)
+    return #Objects.unmerged_paths(index) > 0
 end
 
 function Objects.materialize_tree(git_dir, root, tree_oid, prefix, index, progress)
@@ -522,6 +771,18 @@ function Objects.checkout_conflicts(repo, oid)
         return false
     end
 
+    local function target_differs(path)
+        local target = target_index[path]
+        local current = current_index[path] or head_index[path]
+        if not target and not current then
+            return false
+        end
+        if not target or not current then
+            return true
+        end
+        return target.oid ~= current.oid or target.mode ~= current.mode
+    end
+
     local staged_paths = {}
     for path in pairs(current_index) do
         staged_paths[path] = true
@@ -530,20 +791,42 @@ function Objects.checkout_conflicts(repo, oid)
         staged_paths[path] = true
     end
     for path in pairs(staged_paths) do
-        if not same_index_entry(current_index[path], head_index[path]) then
+        if not same_index_entry(current_index[path], head_index[path]) and target_differs(path) then
             local_changes[#local_changes + 1] = path
         end
     end
 
     for path, entry in pairs(current_index) do
-        if changed_from_index(path, entry) then
+        if target_differs(path) and changed_from_index(path, entry) then
             local_changes[#local_changes + 1] = path
         end
     end
 
+    local function holds_untracked(full, rel)
+        for _, name in ipairs(FS.list(full)) do
+            local child = FS.path_join(full, name)
+            local child_rel = rel .. "/" .. name
+            if FS.isDir(child) then
+                if holds_untracked(child, child_rel) then
+                    return true
+                end
+            elseif not current_index[child_rel] then
+                return true
+            end
+        end
+        return false
+    end
+
     for path in pairs(target_index) do
-        if not current_index[path] and FS.exists(FS.path_join(repo, path)) then
-            untracked[#untracked + 1] = path
+        if not current_index[path] then
+            local full = FS.path_join(repo, path)
+            if FS.isDir(full) then
+                if holds_untracked(full, path) then
+                    untracked[#untracked + 1] = path
+                end
+            elseif FS.exists(full) then
+                untracked[#untracked + 1] = path
+            end
         end
     end
 
@@ -560,7 +843,15 @@ end
 function Objects.checkout_commit(repo, oid, progress, opts)
     opts = opts or {}
     local git_dir = Objects.repo_git_dir(repo)
-    local kind, content = Objects.read_loose(git_dir, oid)
+    local object_map = opts.objects
+    local function read_object(object_oid)
+        local cached = object_map and object_map[object_oid]
+        if cached then
+            return cached.kind, cached.content
+        end
+        return Objects.read_loose(git_dir, object_oid)
+    end
+    local kind, content = read_object(oid)
     if kind ~= "commit" then
         error(oid .. " is not a commit")
     end
@@ -568,15 +859,58 @@ function Objects.checkout_commit(repo, oid, progress, opts)
         Objects.assert_checkout_safe(repo, oid)
     end
     local old = Objects.read_index(git_dir)
+    local index = {}
+    local blobs = {}
+    local function collect(tree_oid, prefix)
+        local tree_kind, tree_content = read_object(tree_oid)
+        if tree_kind ~= "tree" then
+            error(tree_oid .. " is not a tree")
+        end
+        for _, entry in ipairs(Objects.parse_tree(tree_content)) do
+            local path = prefix == "" and entry.name or (prefix .. "/" .. entry.name)
+            if entry.mode == "40000" then
+                collect(entry.oid, path)
+            else
+                local blob_kind, blob_content = read_object(entry.oid)
+                if blob_kind ~= "blob" then
+                    error(path .. " is not a blob")
+                end
+                Path.resolve_inside(repo, path)
+                index[path] = { mode = entry.mode, oid = entry.oid, _refresh_stat = true }
+                blobs[path] = blob_content
+            end
+            Progress.maybe(progress or Objects)
+        end
+    end
+    collect(Objects.parse_commit(content).tree, "")
     for p in pairs(old) do
-        local full = FS.path_join(repo, p)
-        if FS.exists(full) and not FS.isDir(full) then
-            FS.delete(full)
+        if not index[p] then
+            local full = FS.path_join(repo, p)
+            if FS.exists(full) and not FS.isDir(full) then
+                FS.delete(full)
+                FS.prune_empty_dirs(repo, p)
+            end
         end
         Progress.maybe(progress or Objects)
     end
-    local index = {}
-    Objects.materialize_tree(git_dir, repo, Objects.parse_commit(content).tree, "", index, progress)
+    local WorktreeState = loadModule("lib.worktree_state")
+    local index_modified = WorktreeState.index_modified(git_dir)
+    for p, entry in pairs(index) do
+        local needs_write = not same_index_entry(old[p], entry)
+        if not needs_write then
+            local full = FS.path_join(repo, p)
+            if not FS.exists(full) or FS.isDir(full) then
+                needs_write = true
+            elseif opts.force then
+                needs_write = WorktreeState.changed(repo, p, old[p] or entry, index_modified)
+            end
+        end
+        if needs_write then
+            FS.clear_obstruction(repo, p)
+            FS.write_file(FS.path_join(repo, p), blobs[p])
+        end
+        Progress.maybe(progress or Objects)
+    end
     Objects.write_index(git_dir, index, repo)
 end
 

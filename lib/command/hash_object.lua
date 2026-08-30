@@ -1,6 +1,7 @@
 local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
+local Util = loadModule("lib.util")
 
 local HashObject = {}
 
@@ -10,6 +11,7 @@ function HashObject.run(args, cwd)
     local write = false
     local kind = "blob"
     local stdin = false
+    local stdin_paths = false
     local paths = {}
     local i = 1
     while i <= #args do
@@ -18,6 +20,8 @@ function HashObject.run(args, cwd)
             write = true
         elseif arg == "--stdin" then
             stdin = true
+        elseif arg == "--stdin-paths" then
+            stdin_paths = true
         elseif arg == "-t" then
             kind = args[i + 1] or kind
             i = i + 1
@@ -39,10 +43,17 @@ function HashObject.run(args, cwd)
     if stdin then
         emit(io.read("*a") or "")
     end
+    if stdin_paths then
+        for _, path in ipairs(Util.split_lines(io.read("*a") or "")) do
+            if path ~= "" then
+                emit(FS.read_file(Path.resolve_from(cwd, path)))
+            end
+        end
+    end
     for _, path in ipairs(paths) do
         emit(FS.read_file(Path.resolve_from(cwd, path)))
     end
-    if not stdin and #paths == 0 then
+    if not stdin and not stdin_paths and #paths == 0 then
         error("usage: git hash-object [-w] [--stdin] <file>...")
     end
 end

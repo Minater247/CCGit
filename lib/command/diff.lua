@@ -476,7 +476,7 @@ function Diff.tree(args, cwd)
     local old_index
     local new_index
     if #opts.revs == 1 then
-        local commit_oid = Revision.resolve(git_dir, opts.revs[1])
+        local commit_oid = Revision.resolve_commit(git_dir, opts.revs[1])
         local kind, content = Objects.read_loose(git_dir, commit_oid)
         if kind == "commit" then
             local commit = Objects.parse_commit(content)

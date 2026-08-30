@@ -65,7 +65,8 @@ function Apply.run(args, cwd)
     local writes = {}
     for _, patch in ipairs(patches) do
         local path = reverse and patch.old_path or patch.new_path
-        if (reverse and patch.new_file) or ((not reverse) and patch.deleted_file) then
+        local delete_file = (reverse and patch.new_file) or ((not reverse) and patch.deleted_file)
+        if delete_file then
             path = reverse and patch.old_path or patch.old_path
         end
         local old_content
@@ -76,28 +77,29 @@ function Apply.run(args, cwd)
             old_content = FS.exists(full) and FS.read_file(full) or ""
         end
         local new_content = Patch.apply_hunks(old_content, patch, reverse, Apply)
-        writes[#writes + 1] = { path = path, content = new_content }
+        Path.resolve_inside(repo, path)
+        writes[#writes + 1] = { path = path, content = new_content, delete = delete_file }
     end
     if check then
         return
     end
     for _, item in ipairs(writes) do
-        local delete_file = item.content == ""
         if not cached then
             local full = FS.path_join(repo, item.path)
-            if delete_file then
+            if item.delete then
                 if FS.exists(full) then FS.delete(full) end
             else
                 FS.write_file(full, item.content)
             end
         end
         if cached or update_index then
-            if delete_file then
+            if item.delete then
                 new_index[item.path] = nil
             else
                 local oid = Objects.write_loose(git_dir, "blob", item.content)
+                local previous = index[item.path]
                 new_index[item.path] = {
-                    mode = "100644",
+                    mode = (previous and previous.mode) or "100644",
                     oid = oid,
                     size = #item.content,
                     _refresh_stat = not cached,

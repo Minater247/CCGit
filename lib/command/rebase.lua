@@ -23,7 +23,7 @@ function Rebase.run(args, cwd)
         error("usage: git rebase <upstream>")
     end
     local head = Refs.head_oid(git_dir)
-    local onto = Revision.resolve(git_dir, upstream)
+    local onto = Revision.resolve_commit(git_dir, upstream)
     if head == onto then
         print("Current branch is up to date.")
         return
@@ -34,8 +34,8 @@ function Rebase.run(args, cwd)
     end
     if base == head then
         Objects.assert_checkout_safe(repo, onto)
-        Refs.update_head(git_dir, onto, "rebase: fast-forward")
         Objects.checkout_commit(repo, onto, nil, { prechecked = true })
+        Refs.update_head(git_dir, onto, "rebase: fast-forward")
         print("Fast-forwarded " .. (Refs.current_branch(git_dir) or "HEAD") .. " to " .. upstream)
         return
     end
@@ -50,8 +50,8 @@ function Rebase.run(args, cwd)
         oid = Objects.parse_commit(content).parents[1]
     end
     Objects.assert_checkout_safe(repo, onto)
-    Refs.update_head(git_dir, onto, "rebase: checkout " .. upstream)
     Objects.checkout_commit(repo, onto, nil, { prechecked = true })
+    Refs.update_head(git_dir, onto, "rebase: checkout " .. upstream)
     for i = #commits, 1, -1 do
         Workflow.apply_commit_delta(repo, git_dir, commits[i], false, false)
     end

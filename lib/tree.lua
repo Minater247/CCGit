@@ -98,6 +98,18 @@ local function same_index_entry(a, b)
     return a.oid == b.oid and a.mode == b.mode
 end
 
+local function collect_target_blobs(git_dir, index)
+    local blobs = {}
+    for path, entry in pairs(index) do
+        local kind, content = Objects.read_loose(git_dir, entry.oid)
+        if kind ~= "blob" then
+            error(path .. " is not a blob")
+        end
+        blobs[path] = content
+    end
+    return blobs
+end
+
 local function sorted_unique(paths)
     local out = {}
     local seen = {}
@@ -175,21 +187,32 @@ function Tree.write_index_to_worktree(repo, git_dir, old_index, new_index, progr
     if not opts.force and not opts.prechecked then
         Tree.assert_worktree_write_safe(repo, old_index, new_index, opts.operation)
     end
+    local blobs = collect_target_blobs(git_dir, new_index)
     for path in pairs(old_index) do
         if not new_index[path] then
             local full = FS.path_join(repo, path)
             if FS.exists(full) and not FS.isDir(full) then
                 FS.delete(full)
+                FS.prune_empty_dirs(repo, path)
             end
         end
         Progress.maybe(progress or Tree)
     end
+    local index_modified = WorktreeState.index_modified(git_dir)
     for path, entry in pairs(new_index) do
-        local kind, content = Objects.read_loose(git_dir, entry.oid)
-        if kind ~= "blob" then
-            error(path .. " is not a blob")
+        local needs_write = not same_index_entry(old_index[path], entry)
+        if not needs_write then
+            local full = FS.path_join(repo, path)
+            if not FS.exists(full) or FS.isDir(full) then
+                needs_write = true
+            else
+                needs_write = WorktreeState.changed(repo, path, old_index[path] or entry, index_modified)
+            end
         end
-        FS.write_file(FS.path_join(repo, path), content)
+        if needs_write then
+            FS.clear_obstruction(repo, path)
+            FS.write_file(FS.path_join(repo, path), blobs[path])
+        end
         entry._refresh_stat = true
         Progress.maybe(progress or Tree)
     end
@@ -217,7 +240,7 @@ function Tree.oid_from_index(index, prefix)
         end
         rows[#rows + 1] = { name = name, mode = e.mode, oid = e.oid }
     end
-    table.sort(rows, function(a, b) return a.name < b.name end)
+    table.sort(rows, Objects.tree_entry_less)
     local parts = {}
     for _, e in ipairs(rows) do
         parts[#parts + 1] = e.mode .. " " .. e.name .. "\0" .. Util.hex_to_bin(e.oid)
@@ -231,6 +254,9 @@ local function new_index_tree_node()
 end
 
 local function index_tree_add(node, path, entry)
+    if (entry.stage or 0) > 0 then
+        error("fatal: cannot write a tree from an index with unmerged entries", 0)
+    end
     local parts = {}
     for part in path:gmatch("[^/]+") do
         parts[#parts + 1] = part
@@ -245,6 +271,11 @@ end
 
 local function compute_index_tree_oid(node)
     local rows = {}
+    for name in pairs(node.dirs) do
+        if node.files[name] then
+            error("fatal: index holds both a file and a directory at '" .. name .. "'", 0)
+        end
+    end
     for name, child in pairs(node.dirs) do
         child.oid = compute_index_tree_oid(child)
         rows[#rows + 1] = { name = name, mode = "40000", oid = child.oid, child = child }
@@ -252,7 +283,7 @@ local function compute_index_tree_oid(node)
     for name, entry in pairs(node.files) do
         rows[#rows + 1] = { name = name, mode = entry.mode, oid = entry.oid, entry = entry }
     end
-    table.sort(rows, function(a, b) return a.name < b.name end)
+    table.sort(rows, Objects.tree_entry_less)
     node.rows = rows
     local parts = {}
     for _, row in ipairs(rows) do

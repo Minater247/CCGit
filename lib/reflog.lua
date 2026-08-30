@@ -1,3 +1,4 @@
+local Date = loadModule("lib.date")
 local FS = loadModule("lib.fs")
 local Objects = loadModule("lib.objects")
 local Path = loadModule("lib.path")
@@ -7,6 +8,9 @@ local Util = loadModule("lib.util")
 local Reflog = {}
 
 local function read_reflog_entries(git_dir, ref)
+    if not Refs.valid_name(ref) then
+        return {}
+    end
     local path = FS.path_join(git_dir, "logs", ref)
     local entries = {}
     if not FS.exists(path) then
@@ -21,6 +25,10 @@ local function read_reflog_entries(git_dir, ref)
         end
     end
     return entries
+end
+
+function Reflog.entries(git_dir, ref)
+    return read_reflog_entries(git_dir, ref)
 end
 
 local function write_reflog_entries(git_dir, ref, entries)
@@ -61,35 +69,11 @@ local function parse_expiry_time(value)
     if value == "all" then
         return math.huge
     end
-    local now = os.time()
-    if value == "now" then
-        return now
+    local when = Date.parse(value)
+    if when then
+        return when
     end
-    local number, unit = value:match("^(%d+)%.?([A-Za-z]+)%.ago$")
-    if not number then
-        number, unit = value:match("^(%d+)%s+([A-Za-z]+)%s+ago$")
-    end
-    if number then
-        number = tonumber(number)
-        unit = unit:lower():gsub("s$", "")
-        local seconds = ({
-            second = 1,
-            minute = 60,
-            hour = 3600,
-            day = 86400,
-            week = 604800,
-            month = 2592000,
-            year = 31536000,
-        })[unit]
-        if seconds then
-            return now - number * seconds
-        end
-    end
-    local timestamp = tonumber(value)
-    if timestamp then
-        return timestamp
-    end
-    return now - 90 * 86400
+    return Date.now() - 90 * 86400
 end
 
 local function reachable_oids(git_dir)
