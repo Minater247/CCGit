@@ -55,7 +55,7 @@ function Protocol.parse_info_refs(body)
     end
     for cap in capabilities:gmatch("%S+") do
         local target = cap:match("^symref=HEAD:(.+)$")
-        if target then
+        if target and target:match("^refs/heads/") and Refs.valid_name(target) then
             head_ref = target
         end
     end

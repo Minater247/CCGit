@@ -280,6 +280,10 @@ function Status.run(cwd, args, overrides)
             local state = WorktreeState.state(repo, p, e, index_modified)
             if state == "modified" then
                 unstaged[p] = "M"
+            elseif state == "submodule-modified" then
+                unstaged[p] = "m"
+            elseif state == "submodule-untracked" then
+                unstaged[p] = "?"
             elseif state == "check" then
                 if e.oid ~= WorktreeState.oid(repo, p) then
                     unstaged[p] = "M"

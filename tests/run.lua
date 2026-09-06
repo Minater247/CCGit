@@ -514,6 +514,81 @@ local function make_fixture_pack()
     return body, commit_oid
 end
 
+local function make_submodule_fixture()
+    local root = tmpdir("clone-submodule-fixture")
+    local child = root .. "/child.git"
+    local parent = root .. "/parent.git"
+    git_init_main(child)
+    write_native_file(child .. "/file.txt", "recorded\n")
+    assert_command("git -C " .. shell_quote(child) .. " add file.txt")
+    assert_command("git -C " .. shell_quote(child) .. " commit -m recorded >/dev/null 2>&1")
+    local recorded = run_native_command("git -C " .. shell_quote(child) .. " rev-parse HEAD").stdout:gsub("%s+$", "")
+    write_native_file(child .. "/file.txt", "tip\n")
+    assert_command("git -C " .. shell_quote(child) .. " commit -am tip >/dev/null 2>&1")
+    local tip = run_native_command("git -C " .. shell_quote(child) .. " rev-parse HEAD").stdout:gsub("%s+$", "")
+
+    git_init_main(parent)
+    write_native_file(parent .. "/.gitmodules", table.concat({
+        '[submodule "deps/sub"]',
+        "\tpath = deps/sub",
+        "\turl = ../child.git",
+        "",
+    }, "\n"))
+    assert_command("git -C " .. shell_quote(parent) .. " add .gitmodules")
+    assert_command("git -C " .. shell_quote(parent) .. " update-index --add --cacheinfo 160000," .. recorded .. ",deps/sub")
+    assert_command("git -C " .. shell_quote(parent) .. " commit -m parent >/dev/null 2>&1")
+    local parent_head = run_native_command("git -C " .. shell_quote(parent) .. " rev-parse HEAD").stdout:gsub("%s+$", "")
+
+    local parent_pack_path = root .. "/parent.pack"
+    local child_pack_path = root .. "/child.pack"
+    assert_command("git -C " .. shell_quote(parent) .. " pack-objects --stdout --all --window=0 < /dev/null >"
+        .. shell_quote(parent_pack_path))
+    assert_command("git -C " .. shell_quote(child) .. " pack-objects --stdout --all --window=0 < /dev/null >"
+        .. shell_quote(child_pack_path))
+
+    return {
+        root = root,
+        child = child,
+        parent = parent,
+        recorded = recorded,
+        tip = tip,
+        parent_head = parent_head,
+        parent_pack = read_native_file(parent_pack_path),
+        child_pack = read_native_file(child_pack_path),
+    }
+end
+
+local function make_annotated_tag_fixture_pack()
+    local blob = "hello from annotated tag\n"
+    local blob_oid = I.object_oid("blob", blob)
+    local tree = "100644 README.md\0" .. I.hex_to_bin(blob_oid)
+    local tree_oid = I.object_oid("tree", tree)
+    local commit = table.concat({
+        "tree " .. tree_oid .. "\n",
+        "author Test <test@example.invalid> 1 +0000\n",
+        "committer Test <test@example.invalid> 1 +0000\n",
+        "\n",
+        "tagged commit\n",
+    })
+    local commit_oid = I.object_oid("commit", commit)
+    local tag = table.concat({
+        "object " .. commit_oid .. "\n",
+        "type commit\n",
+        "tag stable\n",
+        "tagger Test <test@example.invalid> 2 +0000\n",
+        "\n",
+        "stable release\n",
+    })
+    local tag_oid = I.object_oid("tag", tag)
+    local body = "PACK" .. be32(2) .. be32(4)
+        .. encode_pack_entry(1, commit)
+        .. encode_pack_entry(2, tree)
+        .. encode_pack_entry(3, blob)
+        .. encode_pack_entry(4, tag)
+    body = body .. CCGit.sha1_binary(body)
+    return body, commit_oid, tag_oid
+end
+
 local function make_commit_pack(parent_oid, files, message)
     local tree_parts = {}
     local body_parts = {}
@@ -549,12 +624,37 @@ local function smart_info_refs(head)
         .. I.pkt_flush()
 end
 
+local function smart_info_refs_with(head, advertised_head, refs)
+    local rows = {
+        I.pkt_line("# service=git-upload-pack\n"),
+        I.pkt_flush(),
+        I.pkt_line(head .. " HEAD\0symref=HEAD:" .. advertised_head .. "\n"),
+    }
+    for _, ref in ipairs(refs) do
+        rows[#rows + 1] = I.pkt_line(ref.oid .. " " .. ref.name .. "\n")
+    end
+    rows[#rows + 1] = I.pkt_flush()
+    return table.concat(rows)
+end
+
 local function smart_pack_response(pack)
     return I.pkt_line("NAK\n")
         .. I.pkt_line("\2Enumerating objects: 3, done.\n")
         .. I.pkt_line("\1" .. pack)
         .. I.pkt_flush()
 end
+
+test("upload-pack accepts only valid branch targets for the advertised HEAD", function()
+    local oid = ("a"):rep(40)
+    local function parse(target)
+        local body = I.pkt_line(oid .. " HEAD\0symref=HEAD:" .. target .. "\n") .. I.pkt_flush()
+        local _, head_ref = I.Protocol.parse_info_refs(body)
+        return head_ref
+    end
+    eq("valid advertised HEAD", parse("refs/heads/main"), "refs/heads/main")
+    eq("tag is not a remote default branch", parse("refs/tags/v1"), nil)
+    eq("invalid advertised HEAD", parse("refs/heads/../../config"), nil)
+end)
 
 local function smart_receive_info_refs()
     local zero = ("0"):rep(40)
@@ -700,6 +800,286 @@ test("argument parser supports optional option values", function()
     eq("long optional porcelain", long.options.porcelain, "v1")
 end)
 
+test("argument parser records generic option occurrence order", function()
+    local parsed = Args.parse({
+        "--mode=first",
+        "-absecond",
+        "--no-mode",
+        "--mode", "last",
+        "--", "--literal",
+    }, {
+        options = {
+            mode = "value",
+            b = "value",
+        },
+    })
+    eq("occurrence count", #parsed.occurrences, 5)
+    eq("long equals occurrence kind", parsed.occurrences[1].kind, "option")
+    eq("long equals occurrence value", parsed.occurrences[1].value, "first")
+    eq("cluster flag occurrence", parsed.occurrences[2].name, "a")
+    eq("attached short value occurrence", parsed.occurrences[3].value, "second")
+    eq("negated occurrence value", parsed.occurrences[4].value, false)
+    eq("separated long value occurrence", parsed.occurrences[5].value, "last")
+    eq("last option wins", parsed.options.mode, "last")
+    eq("passthrough remains literal", parsed.passthrough[1], "--literal")
+end)
+
+test("CraftOS entry status throws only for nonzero command results", function()
+    eq("successful entry status", CCGit.exit(0), true)
+    local ok, err = pcall(CCGit.exit, 128)
+    eq("failed entry status", ok, false)
+    eq("failed entry suppresses duplicate message", err, "")
+end)
+
+test("clone parses supported filter and branch forms independent of position", function()
+    local old_clone = CCGit.Repo.clone
+    local cases = {
+        { "--filter=blob:none", "--branch=stable", "URL", "DEST" },
+        { "--filter", "blob:none", "--branch", "stable", "URL", "DEST" },
+        { "-b", "stable", "URL", "--filter=blob:none", "DEST" },
+        { "-bstable", "URL", "DEST", "--filter=blob:none" },
+        { "--filter=blob:none", "URL", "DEST", "--branch=stable", "--recurse-submodules" },
+        { "--origin=upstream", "--filter=blob:none", "URL", "DEST", "--branch=stable" },
+        { "-oupstream", "--filter=blob:none", "URL", "DEST", "--branch=stable" },
+    }
+    for index, argv in ipairs(cases) do
+        local seen
+        CCGit.Repo.clone = function(url, dest, opts)
+            seen = { url = url, dest = dest, opts = opts }
+        end
+        CCGit.CLI.main({ "clone", table.unpack(argv) }, CCGit.version)
+        eq("clone URL " .. index, seen.url, "URL")
+        eq("clone destination " .. index, seen.dest, "DEST")
+        eq("clone filter " .. index, seen.opts.filter, "blob:none")
+        eq("clone branch " .. index, seen.opts.branch, "stable")
+        eq("clone recurse " .. index, seen.opts.recurse_submodules, index == 5 and true or nil)
+        eq("clone origin " .. index, seen.opts.origin, index >= 6 and "upstream" or nil)
+    end
+    CCGit.Repo.clone = old_clone
+end)
+
+test("clone applies repeated filter forms in command-line order", function()
+    local old_clone = CCGit.Repo.clone
+    local cases = {
+        {
+            argv = { "--filter=blob:none", "--no-filter", "URL" },
+            filter = nil,
+        },
+        {
+            argv = { "--no-filter", "--filter", "blob:none", "URL" },
+            filter = "blob:none",
+        },
+        {
+            argv = { "--branch=first", "-bsecond", "URL" },
+            branch = "second",
+        },
+        {
+            argv = { "--recurse-submodules", "--no-recurse-submodules", "--recursive", "URL" },
+            recurse_submodules = true,
+        },
+        {
+            argv = { "--origin=first", "-osecond", "URL" },
+            origin = "second",
+        },
+    }
+    for index, case in ipairs(cases) do
+        local seen
+        CCGit.Repo.clone = function(url, dest, opts)
+            seen = { url = url, dest = dest, opts = opts }
+        end
+        CCGit.CLI.main({ "clone", table.unpack(case.argv) }, CCGit.version)
+        eq("ordered clone URL " .. index, seen.url, "URL")
+        eq("ordered clone filter " .. index, seen.opts.filter, case.filter)
+        eq("ordered clone branch " .. index, seen.opts.branch, case.branch)
+        eq("ordered clone recurse " .. index, seen.opts.recurse_submodules, case.recurse_submodules)
+        eq("ordered clone origin " .. index, seen.opts.origin, case.origin)
+    end
+    CCGit.Repo.clone = old_clone
+end)
+
+test("clone parses repeated configuration and progress forms", function()
+    local old_clone = CCGit.Repo.clone
+    local cases = {
+        {
+            argv = { "URL", "-c", "core.autocrlf=false", "--config=demo.value=one", "-cdemo.value=two", "--progress" },
+            progress_enabled = true,
+        },
+        {
+            argv = { "--progress", "--no-progress", "URL", "--config", "feature.enabled" },
+            progress_enabled = false,
+        },
+    }
+    for index, case in ipairs(cases) do
+        local seen
+        CCGit.Repo.clone = function(url, dest, opts)
+            seen = { url = url, dest = dest, opts = opts }
+        end
+        CCGit.CLI.main({ "clone", table.unpack(case.argv) }, CCGit.version)
+        eq("configured clone URL " .. index, seen.url, "URL")
+        eq("configured clone progress " .. index, seen.opts.progress_enabled, case.progress_enabled)
+        if index == 1 then
+            eq("first clone config", seen.opts.config[1], "core.autocrlf=false")
+            eq("second clone config", seen.opts.config[2], "demo.value=one")
+            eq("third clone config", seen.opts.config[3], "demo.value=two")
+        else
+            eq("boolean clone config", seen.opts.config[1], "feature.enabled")
+        end
+    end
+    CCGit.Repo.clone = old_clone
+end)
+
+test("clone treats values after option terminator literally", function()
+    local old_clone = CCGit.Repo.clone
+    local seen
+    CCGit.Repo.clone = function(url, dest, opts)
+        seen = { url = url, dest = dest, opts = opts }
+    end
+    CCGit.CLI.main({ "clone", "--", "-URL", "-DEST" }, CCGit.version)
+    CCGit.Repo.clone = old_clone
+    eq("literal clone URL", seen.url, "-URL")
+    eq("literal clone destination", seen.dest, "-DEST")
+end)
+
+test("clone rejects malformed and unsupported option combinations before downloading", function()
+    local cases = {
+        { { "clone", "--filter" }, "option '--filter' requires a value" },
+        { { "clone", "--filter=" }, "option '--filter' requires a value" },
+        { { "clone", "--branch" }, "option '--branch' requires a value" },
+        { { "clone", "--branch=" }, "option '--branch' requires a value" },
+        { { "clone", "--origin" }, "option '--origin' requires a value" },
+        { { "clone", "--origin=" }, "option '--origin' requires a value" },
+        { { "clone", "--config" }, "requires a value" },
+        { { "clone", "--config=", "https://example.invalid/repo.git" }, "bogus config parameter" },
+        { { "clone", "--filter=blob:limit=1", "URL" }, "unsupported clone filter" },
+        { { "clone", "--depth=1", "URL" }, "unsupported clone option" },
+        { { "clone", "--recurse-submodules=deps/sub", "URL" }, "unsupported clone option" },
+        { { "clone", "URL", "ONE", "TWO" }, "usage: git clone" },
+    }
+    for index, case in ipairs(cases) do
+        expect_error("invalid clone options " .. index, function()
+            CCGit.CLI.main(case[1], CCGit.version)
+        end, case[2])
+    end
+end)
+
+test("clone custom origin behavior matches native git structure", function()
+    local pack, head = make_fixture_pack()
+    local dest = tmpdir("clone-origin")
+    local transport = {
+        get = function() return smart_info_refs(head) end,
+        post = function() return smart_pack_response(pack) end,
+    }
+    CCGit.clone("https://example.invalid/repo.git", dest, {
+        origin = "upstream",
+        config = { "core.autocrlf=false", "demo.value=one", "demo.value=two", "feature.enabled" },
+        transport = transport,
+        quiet = true,
+    })
+    local ConfigStore = I.loadModule("lib.config_store")
+    local config = ConfigStore.read(dest .. "/.git")
+    truthy("custom remote section", config:find('[remote "upstream"]', 1, true))
+    truthy("custom remote fetch", config:find("+refs/heads/*:refs/remotes/upstream/*", 1, true))
+    truthy("default remote omitted", not config:find('[remote "origin"]', 1, true))
+    eq("custom remote branch", ConfigStore.get(dest .. "/.git", "branch.main.remote"), "upstream")
+    eq("custom remote merge", ConfigStore.get(dest .. "/.git", "branch.main.merge"), "refs/heads/main")
+    eq("clone config core value", ConfigStore.get(dest .. "/.git", "core.autocrlf"), "false")
+    eq("clone config boolean value", ConfigStore.get(dest .. "/.git", "feature.enabled"), "true")
+    local demo_values = {}
+    for _, entry in ipairs(ConfigStore.parse_entries(config)) do
+        if entry.key == "demo.value" then demo_values[#demo_values + 1] = entry.value end
+    end
+    eq("clone config value count", #demo_values, 2)
+    eq("clone config first value", demo_values[1], "one")
+    eq("clone config second value", demo_values[2], "two")
+    eq("custom remote main", I.FS.read_file(dest .. "/.git/refs/remotes/upstream/main"), head .. "\n")
+    eq("custom remote HEAD", I.FS.read_file(dest .. "/.git/refs/remotes/upstream/HEAD"),
+        "ref: refs/remotes/upstream/main\n")
+    truthy("origin ref omitted", not I.FS.exists(dest .. "/.git/refs/remotes/origin/main"))
+    expect_error("invalid custom origin", function()
+        CCGit.clone("https://example.invalid/repo.git", tmpdir("clone-invalid-origin"), {
+            origin = "bad name",
+            transport = transport,
+            quiet = true,
+        })
+    end, "is not a valid remote name")
+end)
+
+test("clone submodule behavior matches native git for recursive and plain clones", function()
+    local fixture = make_submodule_fixture()
+    local native_plain = fixture.root .. "/native-plain"
+    local native_recursive = fixture.root .. "/native-recursive"
+    assert_command("git clone -q " .. shell_quote(fixture.parent) .. " " .. shell_quote(native_plain))
+    assert_command("git -c protocol.file.allow=always clone -q --recurse-submodules "
+        .. shell_quote(fixture.parent) .. " " .. shell_quote(native_recursive))
+
+    local function transport_for_fixture()
+        return {
+            get = function(url)
+                if url:find("child.git", 1, true) then
+                    return smart_info_refs(fixture.tip)
+                end
+                return smart_info_refs(fixture.parent_head)
+            end,
+            post = function(url)
+                local pack = url:find("child.git", 1, true) and fixture.child_pack or fixture.parent_pack
+                return smart_pack_response(pack)
+            end,
+        }
+    end
+
+    local cc_plain = fixture.root .. "/cc-plain"
+    local cc_recursive = fixture.root .. "/cc-recursive"
+    CCGit.clone("https://example.invalid/parent.git", cc_plain, {
+        quiet = true,
+        transport = transport_for_fixture(),
+    })
+    CCGit.clone("https://example.invalid/parent.git", cc_recursive, {
+        quiet = true,
+        recurse_submodules = true,
+        transport = transport_for_fixture(),
+    })
+
+    eq("native plain submodule directory entries", #I.FS.list(native_plain .. "/deps/sub"), 0)
+    eq("cc plain submodule directory entries", #I.FS.list(cc_plain .. "/deps/sub"), 0)
+    eq("native recursive child content", read_native_file(native_recursive .. "/deps/sub/file.txt"), "recorded\n")
+    eq("cc recursive child content", I.FS.read_file(cc_recursive .. "/deps/sub/file.txt"), "recorded\n")
+    eq("native recursive child commit",
+        run_native_command("git -C " .. shell_quote(native_recursive .. "/deps/sub") .. " rev-parse HEAD").stdout:gsub("%s+$", ""),
+        fixture.recorded)
+    eq("cc recursive child commit", I.FS.read_file(cc_recursive .. "/deps/sub/.git/HEAD"), fixture.recorded .. "\n")
+    local plain_index = I.Objects.read_index(cc_plain .. "/.git")
+    local recursive_index = I.Objects.read_index(cc_recursive .. "/.git")
+    eq("cc plain gitlink mode", plain_index["deps/sub"].mode, "160000")
+    eq("cc plain gitlink oid", plain_index["deps/sub"].oid, fixture.recorded)
+    eq("cc recursive gitlink mode", recursive_index["deps/sub"].mode, "160000")
+    eq("cc recursive gitlink oid", recursive_index["deps/sub"].oid, fixture.recorded)
+    assert_native_parity("plain clone status", cc_plain, native_plain, "status --short", function()
+        CCGit.status(cc_plain, { "--short" })
+    end)
+    assert_native_parity("recursive clone status", cc_recursive, native_recursive, "status --short", function()
+        CCGit.status(cc_recursive, { "--short" })
+    end)
+    assert_command("git -C " .. shell_quote(native_recursive .. "/deps/sub") .. " checkout -q --detach " .. fixture.tip)
+    I.FS.write_file(cc_recursive .. "/deps/sub/.git/HEAD", fixture.tip .. "\n")
+    assert_native_parity("advanced submodule status", cc_recursive, native_recursive, "status --short", function()
+        CCGit.status(cc_recursive, { "--short" })
+    end)
+    assert_command("git -C " .. shell_quote(native_recursive .. "/deps/sub") .. " checkout -q --detach " .. fixture.recorded)
+    I.FS.write_file(cc_recursive .. "/deps/sub/.git/HEAD", fixture.recorded .. "\n")
+    write_native_file(native_recursive .. "/deps/sub/file.txt", "dirty\n")
+    I.FS.write_file(cc_recursive .. "/deps/sub/file.txt", "dirty\n")
+    assert_native_parity("modified submodule status", cc_recursive, native_recursive, "status --short", function()
+        CCGit.status(cc_recursive, { "--short" })
+    end)
+    assert_command("git -C " .. shell_quote(native_recursive .. "/deps/sub") .. " checkout -q -- file.txt")
+    I.FS.write_file(cc_recursive .. "/deps/sub/file.txt", "recorded\n")
+    write_native_file(native_recursive .. "/deps/sub/untracked.txt", "untracked\n")
+    I.FS.write_file(cc_recursive .. "/deps/sub/untracked.txt", "untracked\n")
+    assert_native_parity("untracked submodule status", cc_recursive, native_recursive, "status --short", function()
+        CCGit.status(cc_recursive, { "--short" })
+    end)
+end)
+
 test("clone from mocked smart HTTP remote", function()
     local pack, head = make_fixture_pack()
     local dest = tmpdir("clone")
@@ -715,6 +1095,9 @@ test("clone from mocked smart HTTP remote", function()
     eq("head", result.head, head)
     eq("readme", I.FS.open(dest .. "/README.md", "rb"):readAll(), "hello from clone\n")
     truthy("head file", I.FS.exists(dest .. "/.git/HEAD"))
+    eq("remote default branch", I.FS.read_file(dest .. "/.git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n")
+    eq("remote main ref", I.FS.read_file(dest .. "/.git/refs/remotes/origin/main"), head .. "\n")
+    eq("local main ref", I.FS.read_file(dest .. "/.git/refs/heads/main"), head .. "\n")
     truthy("no custom ccgit state", not I.FS.exists(dest .. "/.git/ccgit"))
     local saw_custom_pack_sidecar = false
     if I.FS.exists(dest .. "/.git/objects/pack") then
@@ -725,6 +1108,94 @@ test("clone from mocked smart HTTP remote", function()
     truthy("no custom pack sidecar", not saw_custom_pack_sidecar)
     local kind = I.read_loose_object(dest .. "/.git", head)
     eq("head readable from loose objects", kind, "commit")
+end)
+
+test("clone checks out the requested remote branch", function()
+    local pack, head = make_fixture_pack()
+    local dest = tmpdir("clone-branch")
+    local transport = {
+        get = function()
+            return smart_info_refs_with(head, "refs/heads/main", {
+                { oid = head, name = "refs/heads/main" },
+                { oid = head, name = "refs/heads/stable" },
+            })
+        end,
+        post = function() return smart_pack_response(pack) end,
+    }
+    local result = CCGit.clone("https://example.invalid/repo.git", dest, {
+        branch = "stable", filter = "blob:none", transport = transport, quiet = true,
+    })
+    eq("requested branch result", result.branch, "stable")
+    eq("requested branch HEAD", I.FS.read_file(dest .. "/.git/HEAD"), "ref: refs/heads/stable\n")
+    eq("requested branch ref", I.FS.read_file(dest .. "/.git/refs/heads/stable"), head .. "\n")
+    truthy("unselected local branch absent", not I.FS.exists(dest .. "/.git/refs/heads/main"))
+    eq("requested clone remote default", I.FS.read_file(dest .. "/.git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n")
+    eq("requested clone remote main", I.FS.read_file(dest .. "/.git/refs/remotes/origin/main"), head .. "\n")
+    eq("requested clone remote stable", I.FS.read_file(dest .. "/.git/refs/remotes/origin/stable"), head .. "\n")
+end)
+
+test("clone accepts a tag for --branch and detaches HEAD like native git", function()
+    local pack, head = make_fixture_pack()
+    local dest = tmpdir("clone-tag")
+    local transport = {
+        get = function()
+            return smart_info_refs_with(head, "refs/heads/main", {
+                { oid = head, name = "refs/heads/main" },
+                { oid = head, name = "refs/tags/v1" },
+            })
+        end,
+        post = function() return smart_pack_response(pack) end,
+    }
+    local result = CCGit.clone("https://example.invalid/repo.git", dest, {
+        branch = "v1", transport = transport, quiet = true,
+    })
+    eq("tag clone has no branch", result.branch, nil)
+    eq("tag clone detached HEAD", I.FS.read_file(dest .. "/.git/HEAD"), head .. "\n")
+    truthy("tag clone has no local branches", not I.FS.exists(dest .. "/.git/refs/heads/main"))
+    eq("tag clone remote default", I.FS.read_file(dest .. "/.git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n")
+    eq("tag clone remote main", I.FS.read_file(dest .. "/.git/refs/remotes/origin/main"), head .. "\n")
+end)
+
+test("clone peels an annotated tag and keeps the tag object ref", function()
+    local pack, commit_oid, tag_oid = make_annotated_tag_fixture_pack()
+    local dest = tmpdir("clone-annotated-tag")
+    local transport = {
+        get = function()
+            return smart_info_refs_with(commit_oid, "refs/heads/main", {
+                { oid = commit_oid, name = "refs/heads/main" },
+                { oid = tag_oid, name = "refs/tags/stable" },
+                { oid = commit_oid, name = "refs/tags/stable^{}" },
+            })
+        end,
+        post = function() return smart_pack_response(pack) end,
+    }
+    local result = CCGit.clone("https://example.invalid/repo.git", dest, {
+        branch = "stable", transport = transport, quiet = true,
+    })
+    eq("annotated tag clone has no branch", result.branch, nil)
+    eq("annotated tag result is peeled commit", result.head, commit_oid)
+    eq("annotated tag detached HEAD", I.FS.read_file(dest .. "/.git/HEAD"), commit_oid .. "\n")
+    eq("annotated tag ref keeps tag object", I.FS.read_file(dest .. "/.git/refs/tags/stable"), tag_oid .. "\n")
+    truthy("peeled pseudo-ref is not written", not I.FS.exists(dest .. "/.git/refs/tags/stable^{}"))
+    eq("annotated tag worktree", I.FS.read_file(dest .. "/README.md"), "hello from annotated tag\n")
+end)
+
+test("clone fails before downloading when the requested branch is absent", function()
+    local pack, head = make_fixture_pack()
+    local posted = false
+    local transport = {
+        get = function() return smart_info_refs(head) end,
+        post = function()
+            posted = true
+            return smart_pack_response(pack)
+        end,
+    }
+    expect_error("missing requested branch", function()
+        CCGit.clone("https://example.invalid/repo.git", tmpdir("clone-missing-branch"), {
+            branch = "missing", transport = transport, quiet = true,
+        })
+    end, "remote branch 'missing' not found")
+    truthy("missing branch does not download pack", not posted)
 end)
 
 test("clone reports progress", function()
@@ -911,13 +1382,13 @@ test("ls-remote remote fetch and pull use smart HTTP", function()
     local second_fetch = capture_print(function()
         CCGit.fetch({ "origin" }, repo, { transport = transport })
     end)
-    truthy("second fetch negotiates existing head", post_bodies[#post_bodies]:find("have " .. head .. "\n", 1, true) ~= nil)
+    eq("unchanged second fetch skips upload-pack", #post_bodies, 1)
     truthy("second fetch does not repeat new branch", not second_fetch:find("%[new branch%]"))
 
     capture_print(function()
         CCGit.pull({ "origin" }, repo, { transport = transport, quiet = true })
     end)
-    truthy("pull negotiates existing head", post_bodies[#post_bodies]:find("have " .. head .. "\n", 1, true) ~= nil)
+    eq("unchanged pull skips upload-pack", #post_bodies, 1)
     eq("pull checked out file", I.FS.read_file(repo .. "/README.md"), "hello from clone\n")
     eq("pull local main", I.FS.read_file(repo .. "/.git/refs/heads/main"), head .. "\n")
 end)
@@ -993,7 +1464,7 @@ test("fetch and pull use stored credentials for private upload-pack", function()
     eq("private fetch get auth", get_headers[1].Authorization, "Basic YWxpY2U6dG9rZW4=")
     eq("private fetch post auth", post_headers[1].Authorization, "Basic YWxpY2U6dG9rZW4=")
     eq("private pull get auth", get_headers[2].Authorization, "Basic YWxpY2U6dG9rZW4=")
-    eq("private pull post auth", post_headers[2].Authorization, "Basic YWxpY2U6dG9rZW4=")
+    eq("private unchanged pull skips upload-pack", #post_headers, 1)
 
     _G.CCGIT_CREDENTIAL_STORE = old_store
 end)

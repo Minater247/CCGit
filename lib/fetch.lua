@@ -73,14 +73,17 @@ function Fetch.fetch_pack(url, opts, git_dir)
     local want_oids = {}
     local seen = {}
     for ref, oid in pairs(refs) do
-        if (ref:match("^refs/heads/") or ref:match("^refs/tags/")) and not seen[oid] then
+        if (ref:match("^refs/heads/") or ref:match("^refs/tags/"))
+            and not seen[oid]
+            and not Objects.exists(git_dir, oid)
+        then
             want_oids[#want_oids + 1] = oid
             seen[oid] = true
         end
     end
     table.sort(want_oids)
     if #want_oids == 0 then
-        error("remote did not advertise any fetchable refs")
+        return refs, {}, "", clean_url
     end
     local wants = {}
     wants[#wants + 1] = Protocol.pkt_line("want " .. want_oids[1] .. " side-band-64k ofs-delta agent=ccgit/" .. opts.version .. "\n")

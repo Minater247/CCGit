@@ -155,15 +155,57 @@ local function merge_headers(base, extra)
     return out
 end
 
+local function clone_submodules(repo, parent_url, commit_oid, opts)
+    local modules_path = FS.path_join(repo, ".gitmodules")
+    if not FS.exists(modules_path) then return end
+    local modules = {}
+    for _, entry in ipairs(ConfigStore.parse_entries(FS.read_file(modules_path))) do
+        local name = entry.section and entry.section:match("^submodule%.(.+)$")
+        if name then
+            modules[name] = modules[name] or {}
+            modules[name][entry.leaf] = entry.value
+        end
+    end
+    local index = Objects.commit_index(Objects.repo_git_dir(repo), commit_oid)
+    local paths = {}
+    for path, entry in pairs(index) do
+        if entry.mode == "160000" then paths[#paths + 1] = path end
+    end
+    table.sort(paths)
+    for _, path in ipairs(paths) do
+        local module
+        for _, candidate in pairs(modules) do
+            if candidate.path == path then module = candidate break end
+        end
+        if not module or not module.url then
+            error("No url found for submodule path '" .. path .. "' in .gitmodules")
+        end
+        Repo.clone(URL.resolve_submodule(parent_url, module.url), Path.resolve_inside(repo, path), {
+            checkout_oid = index[path].oid,
+            quiet = opts.quiet,
+            recurse_submodules = true,
+            transport = opts.transport,
+        })
+    end
+end
+
 function Repo.clone(url, dest, opts)
+    opts = opts or {}
     url = normalize_clone_url(url)
+    local remote_name = opts.origin or "origin"
+    if not Refs.valid_name("refs/remotes/" .. remote_name .. "/x") then
+        error("fatal: '" .. remote_name .. "' is not a valid remote name", 0)
+    end
+    for _, parameter in ipairs(opts.config or {}) do
+        ConfigStore.parse_parameter(parameter)
+    end
     local clean_url, auth_headers = Credential.auth_for_url(url)
     dest = resolve_local_path(dest or repo_name_from_url(url))
     if FS.exists(dest) and #FS.list(dest) > 0 then
         error("destination path already exists and is not empty: " .. dest)
     end
 
-    local progress = opts.progress or Progress.new({ quiet = opts.quiet })
+    local progress = opts.progress or Progress.new({ quiet = opts.quiet or opts.progress_enabled == false })
     progress:line("Cloning into '" .. dest .. "'...")
 
     local transport = opts.transport or Protocol.default_transport()
@@ -173,13 +215,27 @@ function Repo.clone(url, dest, opts)
     }))
     Progress.maybe(progress)
     local refs, advertised_head = Protocol.parse_info_refs(info)
-    local selected_ref = advertised_head or "refs/heads/main"
-    local selected_oid = refs[selected_ref] or refs.HEAD
-    if not selected_oid then
-        for ref, oid in pairs(refs) do
-            if ref:match("^refs/heads/") then
-                selected_ref, selected_oid = ref, oid
-                break
+    local selected_ref
+    local selected_oid
+    if opts.branch then
+        selected_ref = "refs/heads/" .. opts.branch
+        selected_oid = refs[selected_ref]
+        if not selected_oid then
+            selected_ref = "refs/tags/" .. opts.branch
+            selected_oid = refs[selected_ref]
+        end
+        if not selected_oid then
+            error("remote branch '" .. opts.branch .. "' not found")
+        end
+    else
+        selected_ref = advertised_head or "refs/heads/main"
+        selected_oid = refs[selected_ref] or refs.HEAD
+        if not selected_oid then
+            for ref, oid in pairs(refs) do
+                if ref:match("^refs/heads/") then
+                    selected_ref, selected_oid = ref, oid
+                    break
+                end
             end
         end
     end
@@ -217,25 +273,57 @@ function Repo.clone(url, dest, opts)
         end
     end
 
+
+    local checkout_oid = opts.checkout_oid or selected_oid
+    if not decoded_objects[checkout_oid] then
+        error("remote did not send required commit " .. checkout_oid)
+    end
+    local peeled = {}
+    while true do
+        if peeled[checkout_oid] then
+            error("tag cycle while resolving " .. selected_ref)
+        end
+        peeled[checkout_oid] = true
+        local object = decoded_objects[checkout_oid]
+        if not object or object.kind ~= "tag" then
+            break
+        end
+        checkout_oid = Objects.parse_tag(object.content).object
+    end
+
     local git_dir = Repo.init_repo(dest)
-    write_config(git_dir, clean_url)
+    write_config(git_dir, clean_url, remote_name, opts.config)
     Objects.write_pack(git_dir, pack, entries, progress)
-    Objects.assert_checkout_safe(dest, selected_oid)
-    local branch_name = selected_ref:match("^refs/heads/(.+)$") or "main"
-    Objects.checkout_commit(dest, selected_oid, progress, { prechecked = true, objects = decoded_objects })
-    FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. branch_name .. "\n")
+    Objects.assert_checkout_safe(dest, checkout_oid)
+    local branch_name = not opts.checkout_oid and selected_ref:match("^refs/heads/(.+)$") or nil
+    Objects.checkout_commit(dest, checkout_oid, progress, { prechecked = true, objects = decoded_objects })
+    if branch_name then
+        FS.write_file(FS.path_join(git_dir, "HEAD"), "ref: refs/heads/" .. branch_name .. "\n")
+    else
+        FS.write_file(FS.path_join(git_dir, "HEAD"), checkout_oid .. "\n")
+    end
     for ref, oid in pairs(refs) do
         if ref:match("^refs/heads/") then
-            write_ref(git_dir, ref, oid, "clone: from " .. clean_url)
-            write_ref(git_dir, "refs/remotes/origin/" .. ref:match("^refs/heads/(.+)$"), oid, "clone: from " .. clean_url)
-        elseif ref:match("^refs/tags/") then
+            write_ref(git_dir, "refs/remotes/" .. remote_name .. "/" .. ref:match("^refs/heads/(.+)$"), oid, "clone: from " .. clean_url)
+        elseif ref:match("^refs/tags/") and not ref:match("%^{}$") then
             write_ref(git_dir, ref, oid, "clone: from " .. clean_url)
         end
         Progress.maybe(progress)
     end
-    write_ref(git_dir, "refs/heads/" .. branch_name, selected_oid, "clone: from " .. clean_url)
-    append_reflog(git_dir, "HEAD", zero_oid(), selected_oid, "clone: from " .. clean_url)
-    return { path = dest, head = selected_oid, branch = branch_name, objects = #entries }
+    if branch_name then
+        write_ref(git_dir, "refs/heads/" .. branch_name, checkout_oid, "clone: from " .. clean_url)
+        branch_config_set(git_dir, branch_name, "remote", remote_name)
+        branch_config_set(git_dir, branch_name, "merge", "refs/heads/" .. branch_name)
+    end
+    if advertised_head and refs[advertised_head] then
+        local remote_head = "refs/remotes/" .. remote_name .. "/" .. advertised_head:match("^refs/heads/(.+)$")
+        FS.write_file(FS.path_join(git_dir, "refs", "remotes", remote_name, "HEAD"), "ref: " .. remote_head .. "\n")
+    end
+    append_reflog(git_dir, "HEAD", zero_oid(), checkout_oid, "clone: from " .. clean_url)
+    if opts.recurse_submodules then
+        clone_submodules(dest, clean_url, checkout_oid, opts)
+    end
+    return { path = dest, head = checkout_oid, branch = branch_name, objects = #entries }
 end
 
 function Repo.init(path, opts)
@@ -305,7 +393,7 @@ function Repo.fetch(args, cwd, opts)
                     print("   " .. old_oid:sub(1, 7) .. ".." .. oid:sub(1, 7) .. "  " .. branch .. " -> " .. remote_name .. "/" .. branch)
                 end
             end
-        elseif ref:match("^refs/tags/") then
+        elseif ref:match("^refs/tags/") and not ref:match("%^{}$") then
             write_ref(git_dir, ref, oid, "fetch " .. remote_name)
         end
     end

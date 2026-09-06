@@ -10,10 +10,21 @@ end
 
 local function set_option(parsed, name, value)
     parsed.options[name] = value
+    parsed.occurrences[#parsed.occurrences + 1] = {
+        kind = "option",
+        name = name,
+        value = value,
+    }
 end
 
 local function set_flag(parsed, name, value)
-    parsed.flags[name] = value == nil and true or value
+    value = value == nil and true or value
+    parsed.flags[name] = value
+    parsed.occurrences[#parsed.occurrences + 1] = {
+        kind = "flag",
+        name = name,
+        value = value,
+    }
 end
 
 function Args.parse(argv, spec)
@@ -21,6 +32,7 @@ function Args.parse(argv, spec)
         raw = argv,
         flags = {},
         options = {},
+        occurrences = {},
         values = {},
         passthrough = {},
     }

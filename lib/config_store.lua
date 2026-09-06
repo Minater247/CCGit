@@ -3,16 +3,37 @@ local Util = loadModule("lib.util")
 
 local Config = {}
 
-function Config.write_default(git_dir, url)
-    FS.write_file(Config.local_path(git_dir), ([[
+function Config.parse_parameter(parameter)
+    parameter = tostring(parameter or "")
+    local key, value = parameter:match("^([^=]+)=(.*)$")
+    if not key then
+        key, value = parameter, "true"
+    end
+    local section = key:match("^([^.]+)%.")
+    local leaf = key:match("%.([^.]+)$")
+    if not section or not leaf or not section:match("^[%a][%w-]*$") or not leaf:match("^[%a][%w-]*$")
+        or key:find("[\r\n%z]")
+    then
+        error("error: bogus config parameter: " .. parameter, 0)
+    end
+    return key, value
+end
+
+function Config.write_default(git_dir, url, remote, parameters)
+    remote = remote or "origin"
+    local path = Config.local_path(git_dir)
+    FS.write_file(path, [[
 [core]
 	repositoryformatversion = 0
 	filemode = false
 	bare = false
-[remote "origin"]
-	url = %s
-	fetch = +refs/heads/*:refs/remotes/origin/*
-]]):format(url))
+    ]])
+    for _, parameter in ipairs(parameters or {}) do
+        local key, value = Config.parse_parameter(parameter)
+        Config.set_path(path, key, value, { append = true })
+    end
+    Config.set_path(path, "remote." .. remote .. ".url", url, {})
+    Config.set_path(path, "remote." .. remote .. ".fetch", "+refs/heads/*:refs/remotes/" .. remote .. "/*", {})
 end
 
 function Config.local_path(git_dir)

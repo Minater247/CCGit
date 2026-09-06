@@ -63,7 +63,9 @@ function Worktree.list_files(root, prefix, out, progress, opts)
             local full = FS.path_join(root, rel)
             local tracked = index[rel] ~= nil or (FS.isDir(full) and has_tracked_under(index, rel))
             if not is_ignored(root, git_dir, rel, tracked) then
-                if FS.isDir(full) then
+                if FS.isDir(full) and index[rel] and index[rel].mode == "160000" then
+                    out[#out + 1] = rel
+                elseif FS.isDir(full) then
                     Worktree.list_files(root, rel, out, progress, opts)
                 else
                     out[#out + 1] = rel

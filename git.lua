@@ -206,9 +206,16 @@ function _GIT.main(argv)
     return message:match("^fatal:") and 128 or 1
 end
 
+function _GIT.exit(code)
+    if code ~= 0 then
+        error("", 0)
+    end
+    return true
+end
+
 if rawget(_G, "__GIT_TEST") then
     return
 end
 
 local argv = { ... }
-return _GIT.main(argv)
+return _GIT.exit(_GIT.main(argv))

@@ -1,4 +1,5 @@
 local Repo = loadModule("lib.repo")
+local Args = loadModule("lib.args")
 
 local Command = {}
 
@@ -14,8 +15,90 @@ local function argv_only(method)
     end
 end
 
+local function clone_options(argv)
+    local parsed = Args.parse(argv, {
+        options = {
+            filter = "value",
+            branch = "value",
+            b = "value",
+            origin = "value",
+            o = "value",
+            config = "value",
+            c = "value",
+            ["recurse-submodules"] = "optional",
+        },
+    })
+    local opts = {}
+    for _, occurrence in ipairs(parsed.occurrences) do
+        local name = occurrence.name
+        if name == "filter" then
+            if occurrence.kind == "flag" and occurrence.value == false then
+                opts.filter = nil
+            elseif occurrence.kind == "option" then
+                opts.filter = occurrence.value
+            else
+                error("unsupported clone option: --filter", 0)
+            end
+        elseif name == "branch" or name == "b" then
+            if occurrence.kind ~= "option" then
+                error("unsupported clone option: " .. (name == "b" and "-b" or "--branch"), 0)
+            end
+            opts.branch = occurrence.value
+        elseif name == "origin" or name == "o" then
+            if occurrence.kind ~= "option" then
+                error("unsupported clone option: " .. (name == "o" and "-o" or "--origin"), 0)
+            end
+            opts.origin = occurrence.value
+        elseif name == "config" or name == "c" then
+            if occurrence.kind ~= "option" then
+                error("unsupported clone option: " .. (name == "c" and "-c" or "--config"), 0)
+            end
+            opts.config = opts.config or {}
+            opts.config[#opts.config + 1] = occurrence.value
+        elseif name == "progress" then
+            if occurrence.kind ~= "flag" then
+                error("unsupported clone option: --progress=" .. tostring(occurrence.value), 0)
+            end
+            opts.progress_enabled = occurrence.value ~= false
+        elseif name == "recurse-submodules" or name == "recursive" then
+            if occurrence.kind ~= "flag" then
+                error("unsupported clone option: --" .. name .. "=" .. tostring(occurrence.value), 0)
+            end
+            opts.recurse_submodules = occurrence.value ~= false
+        else
+            local prefix = #name == 1 and "-" or "--"
+            error("unsupported clone option: " .. prefix .. name, 0)
+        end
+    end
+    local positional = {}
+    for _, value in ipairs(parsed.values) do positional[#positional + 1] = value end
+    for _, value in ipairs(parsed.passthrough) do positional[#positional + 1] = value end
+
+    if opts.filter == "" then
+        error("option '--filter' requires a value", 0)
+    end
+    if opts.branch == "" then
+        error("option '--branch' requires a value", 0)
+    end
+    if opts.origin == "" then
+        error("option '--origin' requires a value", 0)
+    end
+    if opts.filter and opts.filter ~= "blob:none" then
+        error("unsupported clone filter: " .. tostring(opts.filter), 0)
+    end
+    if not positional[1] then
+        error("usage: git clone [--filter=blob:none] [--branch <name>] [--origin <name>] [-c <key=value>] [--recurse-submodules] [--progress] <url> [<directory>]", 0)
+    end
+    if #positional > 2 then
+        error("usage: git clone [--filter=blob:none] [--branch <name>] [--origin <name>] [-c <key=value>] [--recurse-submodules] [--progress] <url> [<directory>]", 0)
+    end
+
+    return positional[1], positional[2], opts
+end
+
 Command.clone = function(argv)
-    Repo.clone(argv[1], argv[2], {})
+    local url, dest, opts = clone_options(argv)
+    Repo.clone(url, dest, opts)
 end
 
 Command.fetch = cwd_argv("fetch")

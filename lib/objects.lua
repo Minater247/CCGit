@@ -870,6 +870,9 @@ function Objects.checkout_commit(repo, oid, progress, opts)
             local path = prefix == "" and entry.name or (prefix .. "/" .. entry.name)
             if entry.mode == "40000" then
                 collect(entry.oid, path)
+            elseif entry.mode == "160000" then
+                Path.resolve_inside(repo, path)
+                index[path] = { mode = entry.mode, oid = entry.oid, _refresh_stat = true }
             else
                 local blob_kind, blob_content = read_object(entry.oid)
                 if blob_kind ~= "blob" then
@@ -906,8 +909,16 @@ function Objects.checkout_commit(repo, oid, progress, opts)
             end
         end
         if needs_write then
-            FS.clear_obstruction(repo, p)
-            FS.write_file(FS.path_join(repo, p), blobs[p])
+            if entry.mode == "160000" then
+                local full = FS.path_join(repo, p)
+                if not FS.isDir(full) then
+                    FS.clear_obstruction(repo, p)
+                    FS.ensure_dir(full)
+                end
+            else
+                FS.clear_obstruction(repo, p)
+                FS.write_file(FS.path_join(repo, p), blobs[p])
+            end
         end
         Progress.maybe(progress or Objects)
     end

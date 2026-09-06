@@ -73,6 +73,7 @@ lib/
 		write_tree.lua
 	config_store.lua
 	credential.lua
+	date.lua
 	decode.lua
 	fetch.lua
 	format.lua
@@ -81,18 +82,23 @@ lib/
 	history.lua
 	ignore.lua
 	mail.lua
+	mailmap.lua
 	naming.lua
 	objects.lua
 	pack.lua
 	patch.lua
 	path.lua
+	pathspec.lua
 	pattern.lua
+	pretty.lua
 	progress.lua
 	protocol.lua
 	reflog.lua
 	refs.lua
+	regex.lua
 	repo.lua
 	revision.lua
+	revwalk.lua
 	scope.lua
 	send_pack.lua
 	sha1.lua
